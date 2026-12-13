@@ -22,9 +22,10 @@ func NewHandler(svc *auth.Service) *Handler {
 	return &Handler{svc: svc}
 }
 
-// PublicRoutes registers the unauthenticated auth endpoints.
-func (h *Handler) PublicRoutes(r chi.Router) {
-	r.Post("/login", h.login)
+// PublicRoutes registers the unauthenticated auth endpoints. loginLimit
+// throttles password guessing against one login name.
+func (h *Handler) PublicRoutes(r chi.Router, loginLimit func(http.Handler) http.Handler) {
+	r.With(loginLimit).Post("/login", h.login)
 	r.Post("/refresh", h.refresh)
 	r.Post("/logout", h.logout)
 }

@@ -44,6 +44,12 @@ type Config struct {
 		AccessTokenExpiry  time.Duration `envconfig:"AUTH_ACCESSTOKENEXPIRY"  default:"15m"`
 		RefreshTokenExpiry time.Duration `envconfig:"AUTH_REFRESHTOKENEXPIRY" default:"168h"`
 		CORSAllowedOrigin  string        `envconfig:"AUTH_CORSALLOWEDORIGIN"  default:"http://localhost:5173"`
+
+		// TrustedProxies lists, comma-separated, the CIDRs of reverse proxies
+		// in front of the API, e.g. "10.0.0.0/8" or "127.0.0.1/32". Set it
+		// when the API runs behind one: rate limits then key on the client
+		// address from X-Forwarded-For rather than the proxy's.
+		TrustedProxies []string `envconfig:"AUTH_TRUSTEDPROXIES"`
 	}
 }
 

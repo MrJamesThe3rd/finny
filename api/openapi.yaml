@@ -1,7 +1,16 @@
 openapi: 3.0.3
 info:
   title: Finny API
-  description: Personal finance management API
+  description: >
+    Personal finance management API.
+
+
+    Limits that apply to every operation: request bodies are capped at 1 MiB,
+    10 MiB under /import, and 50 MiB for multipart document uploads. A body
+    that declares a larger Content-Length gets 413 `BODY_TOO_LARGE`. The
+    unauthenticated /auth endpoints are rate-limited per client address, and
+    login also per login name; over the limit they answer 429 `RATE_LIMITED`
+    with a Retry-After header.
   version: 1.0.0
 servers:
   - url: http://localhost:8080/api/v1
