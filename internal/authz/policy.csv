@@ -1,0 +1,41 @@
+# Each role inherits everything from the one below it, so a line here grants
+# that role and every role above it. The matrix in authz_test.go spells out
+# the result for every role; change both together.
+g, accountant, viewer
+g, manager, accountant
+g, owner, manager
+
+# viewer: read and export
+p, viewer, transactions, read
+p, viewer, documents, read
+p, viewer, backends, read
+p, viewer, export, run
+p, viewer, members, read
+
+# accountant: day-to-day bookkeeping
+p, accountant, transactions, create
+p, accountant, transactions, update
+p, accountant, transaction_status:pending_invoice, set
+p, accountant, transaction_status:complete, set
+p, accountant, import, run
+p, accountant, documents, upload
+p, accountant, audit, read
+
+# manager: everything except managing owners and deleting the organization.
+# no_invoice takes a movement off the missing-invoice report, which is how an
+# undocumented expense disappears from view, and draft unpublishes a movement
+# the accountant may already have worked from. pending_invoice and complete
+# are routine, so accountants keep those.
+p, manager, transactions, delete
+p, manager, transaction_status:draft, set
+p, manager, transaction_status:no_invoice, set
+p, manager, documents, delete
+p, manager, backends, manage
+p, manager, org, rename
+p, manager, members:manager, manage
+p, manager, members:accountant, manage
+p, manager, members:viewer, manage
+
+# owner
+p, owner, members:owner, manage
+p, owner, org, delete
