@@ -90,6 +90,7 @@ func main() {
 		finnyHttp.Config{
 			JWTSecret:         cfg.Auth.JWTSecret,
 			CORSAllowedOrigin: cfg.Auth.CORSAllowedOrigin,
+			TrustedProxies:    cfg.Auth.TrustedProxies,
 		},
 	)
 
