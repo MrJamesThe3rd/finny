@@ -135,6 +135,13 @@ func (h *Handler) addMember(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if errors.Is(err, org.ErrMemberExists) {
+			httputil.WriteError(w, http.StatusConflict, "MEMBER_EXISTS",
+				"This user is already a member of the organization.")
+
+			return
+		}
+
 		slog.Error("failed to add member", "org_id", orgID, "error", err)
 		httputil.InternalError(w)
 

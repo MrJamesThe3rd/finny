@@ -24,4 +24,9 @@ var (
 	// ErrLastOwner is returned when revoking would leave an organization with
 	// no active owner, permanently 403ing its owner-only routes.
 	ErrLastOwner = errors.New("cannot revoke the organization's last owner")
+
+	// ErrMemberExists is returned when adding a user who is already an active
+	// member. Changing an active member's role is a separate operation, so it
+	// can be checked against the last-owner rule.
+	ErrMemberExists = errors.New("user is already a member of the organization")
 )

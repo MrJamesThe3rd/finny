@@ -85,6 +85,39 @@ func TestService_Login_WrongPassword(t *testing.T) {
 	assert.ErrorIs(t, err, auth.ErrInvalidCredentials)
 }
 
+// An unknown login must cost as much as a wrong password. Returning before
+// bcrypt runs makes the response time reveal which accounts exist. The real
+// hash uses the production cost so both paths do the same work; without the
+// fix the unknown path takes microseconds, not hundreds of milliseconds.
+func TestService_Login_UnknownUserTakesAsLongAsWrongPassword(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	repo := auth.NewMockRepository(ctrl)
+
+	hash, err := bcrypt.GenerateFromPassword([]byte("correctpassword"), auth.PasswordCost)
+	require.NoError(t, err)
+
+	user := &auth.User{ID: uuid.New(), PasswordHash: string(hash)}
+	repo.EXPECT().GetUserByLogin(gomock.Any(), "alice").Return(user, nil)
+	repo.EXPECT().GetUserByLogin(gomock.Any(), "nobody").Return(nil, auth.ErrUserNotFound)
+
+	svc := newService(repo)
+
+	timed := func(login string) time.Duration {
+		start := time.Now()
+		_, err := svc.Login(context.Background(), login, "wrongpassword")
+		require.ErrorIs(t, err, auth.ErrInvalidCredentials)
+
+		return time.Since(start)
+	}
+
+	known := timed("alice")
+	unknown := timed("nobody")
+
+	assert.Greater(t, unknown, known/4,
+		"unknown login took %v, wrong password took %v", unknown, known)
+}
+
 // --- Refresh ---
 
 func TestService_Refresh_Success(t *testing.T) {

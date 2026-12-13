@@ -59,6 +59,10 @@ func (s *Service) Login(ctx context.Context, login, password string) (*LoginResu
 	user, err := s.repo.GetUserByLogin(ctx, login)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
+			// Do the same bcrypt work as a wrong password, so the response
+			// time does not reveal whether the account exists.
+			_ = bcrypt.CompareHashAndPassword([]byte(dummyPasswordHash), []byte(password))
+
 			return nil, ErrInvalidCredentials
 		}
 		return nil, fmt.Errorf("get user: %w", err)
@@ -126,13 +130,21 @@ type CreateUserParams struct {
 	IsAdmin  bool
 }
 
+// PasswordCost is the bcrypt cost for stored password hashes.
+const PasswordCost = 12
+
+// dummyPasswordHash is compared against when a login names no account. It is
+// the hash of a random password that was thrown away, at PasswordCost, so it
+// takes as long to check as a real one and matches nothing.
+const dummyPasswordHash = "$2a$12$tD/blFQEkKIuWGCDLv1xMe0rzx2Hh3Vh3INU3CFx6P1ahTEOjSex."
+
 // CreateUser creates a new user, hashing their password with bcrypt cost 12.
 func (s *Service) CreateUser(ctx context.Context, params CreateUserParams) (*User, error) {
 	if len(params.Password) < 8 {
 		return nil, ErrPasswordTooShort
 	}
 
-	hash, err := bcrypt.GenerateFromPassword([]byte(params.Password), 12)
+	hash, err := bcrypt.GenerateFromPassword([]byte(params.Password), PasswordCost)
 	if err != nil {
 		return nil, fmt.Errorf("hash password: %w", err)
 	}

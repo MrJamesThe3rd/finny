@@ -157,6 +157,28 @@ func TestOrgStore_AddMember_ReactivatesRevoked(t *testing.T) {
 	assert.Equal(t, 1, rows)
 }
 
+// Adding someone who is already an active member must not change their role.
+// The old upsert did, and it skipped the last-owner check: re-adding an org's
+// only owner as accountant left the organization with no owner.
+func TestOrgStore_AddMember_RefusesActiveMember(t *testing.T) {
+	t.Parallel()
+	requireDB(t)
+
+	store := orgstore.New(testDB)
+	tn := newTenant(t, "Re-add Active")
+
+	err := store.AddMember(tn.Ctx, &org.Membership{
+		UserID: tn.UserID, OrgID: tn.OrgID, Role: org.RoleAccountant,
+	})
+	assert.ErrorIs(t, err, org.ErrMemberExists)
+
+	got, err := store.GetMembership(context.Background(), tn.UserID, tn.OrgID)
+	require.NoError(t, err)
+	assert.Equal(t, org.RoleOwner, got.Role, "the sole owner keeps their role")
+	assert.Equal(t, 1, auditCount(t, tn.OrgID, audit.SubjectMembership, tn.UserID),
+		"a refused add writes no audit row")
+}
+
 // An organization with no owner is unreachable, so both rows commit together.
 func TestOrgStore_CreateWithOwnerIsAudited(t *testing.T) {
 	t.Parallel()

@@ -128,16 +128,24 @@ func (s *Store) AddMember(ctx context.Context, m *org.Membership) error {
 	return database.InTx(ctx, s.db, func(tx *sql.Tx) error {
 		// Re-granting a revoked membership reactivates the existing row: the
 		// table is append-only per (user, org), so a second row cannot exist.
+		// An active row is left alone and returns nothing. Overwriting its role
+		// here would bypass the last-owner check that role changes must pass.
 		const query = `
 			INSERT INTO memberships (user_id, org_id, role)
 			VALUES ($1, $2, $3)
 			ON CONFLICT (user_id, org_id) DO UPDATE
 			    SET role = EXCLUDED.role, revoked_at = NULL
+			    WHERE memberships.revoked_at IS NOT NULL
 			RETURNING id, created_at
 		`
 
-		if err := tx.QueryRowContext(ctx, query, m.UserID, m.OrgID, string(m.Role)).
-			Scan(&m.ID, &m.CreatedAt); err != nil {
+		err := tx.QueryRowContext(ctx, query, m.UserID, m.OrgID, string(m.Role)).
+			Scan(&m.ID, &m.CreatedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return org.ErrMemberExists
+		}
+
+		if err != nil {
 			return fmt.Errorf("adding member: %w", err)
 		}
 
