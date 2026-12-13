@@ -2,8 +2,11 @@ package transaction
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -92,24 +95,86 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, http.StatusCreated, toResponse(tx))
 }
 
+const (
+	defaultPageSize = 50
+	maxPageSize     = 200
+)
+
+// list returns one page of the organization's transactions, newest first by
+// default, with the count and totals of everything the filters match.
+//
+// Malformed parameters are a 400. They used to be dropped silently, which
+// returned an unfiltered list to a client that believed it had filtered.
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
-	filter := transaction.ListFilter{}
+	q := r.URL.Query()
 
-	if s := r.URL.Query().Get("status"); s != "" {
+	filter := transaction.ListFilter{
+		Query:  strings.TrimSpace(q.Get("q")),
+		Sort:   transaction.SortNewest,
+		Limit:  defaultPageSize,
+		Offset: 0,
+	}
+
+	if s := q.Get("status"); s != "" {
 		v := transaction.Status(s)
-		filter.Status = &v
-	}
-
-	if s := r.URL.Query().Get("start_date"); s != "" {
-		if t, err := time.Parse(time.DateOnly, s); err == nil {
-			filter.StartDate = &t
+		switch v {
+		case transaction.StatusDraft, transaction.StatusPendingInvoice, transaction.StatusComplete, transaction.StatusNoInvoice:
+			filter.Status = &v
+		default:
+			httputil.BadRequest(w, "Invalid status.")
+			return
 		}
 	}
 
-	if s := r.URL.Query().Get("end_date"); s != "" {
-		if t, err := time.Parse(time.DateOnly, s); err == nil {
-			filter.EndDate = &t
+	if s := q.Get("start_date"); s != "" {
+		t, err := time.Parse(time.DateOnly, s)
+		if err != nil {
+			httputil.BadRequest(w, "Invalid start_date; expected YYYY-MM-DD.")
+			return
 		}
+
+		filter.StartDate = &t
+	}
+
+	if s := q.Get("end_date"); s != "" {
+		t, err := time.Parse(time.DateOnly, s)
+		if err != nil {
+			httputil.BadRequest(w, "Invalid end_date; expected YYYY-MM-DD.")
+			return
+		}
+
+		// The whole day is in range: dates are timestamps, and comparing with
+		// midnight would drop anything recorded later on the end date.
+		endOfDay := t.AddDate(0, 0, 1).Add(-time.Microsecond)
+		filter.EndDate = &endOfDay
+	}
+
+	if s := q.Get("sort"); s != "" {
+		filter.Sort = transaction.Sort(s)
+		if !filter.Sort.Valid() {
+			httputil.BadRequest(w, "Invalid sort; expected newest, oldest, largest or smallest.")
+			return
+		}
+	}
+
+	if s := q.Get("limit"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > maxPageSize {
+			httputil.BadRequest(w, fmt.Sprintf("Invalid limit; expected 1 to %d.", maxPageSize))
+			return
+		}
+
+		filter.Limit = n
+	}
+
+	if s := q.Get("offset"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 0 {
+			httputil.BadRequest(w, "Invalid offset; expected 0 or more.")
+			return
+		}
+
+		filter.Offset = n
 	}
 
 	txs, err := h.svc.List(r.Context(), filter)
@@ -119,7 +184,19 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	httputil.WriteJSON(w, http.StatusOK, toResponseList(txs))
+	summary, err := h.svc.Summarize(r.Context(), filter)
+	if err != nil {
+		slog.Error("failed to summarize transactions", "error", err)
+		httputil.InternalError(w)
+		return
+	}
+
+	httputil.WriteJSON(w, http.StatusOK, pageResponse{
+		Items:   toResponseList(txs),
+		Total:   summary.Count,
+		Income:  summary.Income,
+		Expense: summary.Expense,
+	})
 }
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {

@@ -22,6 +22,15 @@ type transactionResponse struct {
 	UpdatedAt      *time.Time         `json:"updated_at,omitempty"`
 }
 
+// pageResponse is one page of a transaction list. Total, Income and Expense
+// cover every transaction the filters match, not only the ones in Items.
+type pageResponse struct {
+	Items   []transactionResponse `json:"items"`
+	Total   int                   `json:"total"`
+	Income  int64                 `json:"income"`
+	Expense int64                 `json:"expense"`
+}
+
 type documentResponse struct {
 	ID       uuid.UUID `json:"id"`
 	Filename string    `json:"filename"`

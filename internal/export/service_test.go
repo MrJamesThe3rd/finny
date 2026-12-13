@@ -37,6 +37,10 @@ func (m *mockTxRepo) UpdateTransaction(_ context.Context, _ *transaction.Transac
 func (m *mockTxRepo) ListTransactions(_ context.Context, _ transaction.ListFilter) ([]*transaction.Transaction, error) {
 	return m.txs, nil
 }
+
+func (m *mockTxRepo) SummarizeTransactions(_ context.Context, _ transaction.ListFilter) (transaction.Summary, error) {
+	return transaction.Summary{}, nil
+}
 func (m *mockTxRepo) DeleteTransaction(_ context.Context, _ uuid.UUID) error { return nil }
 func (m *mockTxRepo) AttachDocument(_ context.Context, _ uuid.UUID, _ uuid.UUID) error {
 	return nil

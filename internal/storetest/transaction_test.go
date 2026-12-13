@@ -59,6 +59,16 @@ func TestTransactionStore_Isolation(t *testing.T) {
 		assert.Len(t, got, 1)
 	})
 
+	t.Run("Summarize", func(t *testing.T) {
+		got, err := store.SummarizeTransactions(orgB.Ctx, transaction.ListFilter{})
+		require.NoError(t, err)
+		assert.Equal(t, transaction.Summary{}, got)
+
+		got, err = store.SummarizeTransactions(orgA.Ctx, transaction.ListFilter{})
+		require.NoError(t, err)
+		assert.Equal(t, 1, got.Count)
+	})
+
 	t.Run("Update", func(t *testing.T) {
 		stolen := *txA
 		stolen.Description = "stolen"
@@ -106,6 +116,9 @@ func TestTransactionStore_BareContextFailsClosed(t *testing.T) {
 	assert.ErrorIs(t, err, org.ErrNoOrgContext)
 
 	_, err = store.ListTransactions(ctx, transaction.ListFilter{})
+	assert.ErrorIs(t, err, org.ErrNoOrgContext)
+
+	_, err = store.SummarizeTransactions(ctx, transaction.ListFilter{})
 	assert.ErrorIs(t, err, org.ErrNoOrgContext)
 
 	_, err = store.BeginImport(ctx, time.Now(), time.Now())

@@ -16,6 +16,7 @@ type Repository interface {
 	UpdateStatus(ctx context.Context, id uuid.UUID, status Status) error
 
 	ListTransactions(ctx context.Context, filter ListFilter) ([]*Transaction, error)
+	SummarizeTransactions(ctx context.Context, filter ListFilter) (Summary, error)
 	DeleteTransaction(ctx context.Context, id uuid.UUID) error
 	AttachDocument(ctx context.Context, txID uuid.UUID, documentID uuid.UUID) error
 	DetachDocument(ctx context.Context, txID uuid.UUID) error
@@ -51,6 +52,49 @@ type ListFilter struct {
 	Status    *Status
 	StartDate *time.Time
 	EndDate   *time.Time
+
+	// Query keeps the transactions whose description or raw bank description
+	// contains every whitespace-separated term, ignoring case and accents.
+	Query string
+
+	// Sort orders the result. The zero value is oldest first, the order the
+	// export walks in.
+	Sort Sort
+
+	// Limit caps how many transactions are returned; 0 returns all of them,
+	// which is what the export relies on. Offset skips that many first.
+	Limit  int
+	Offset int
+}
+
+// Sort is the order of a transaction list.
+type Sort string
+
+const (
+	SortOldest   Sort = "oldest"
+	SortNewest   Sort = "newest"
+	SortLargest  Sort = "largest"
+	SortSmallest Sort = "smallest"
+)
+
+// Valid reports whether s names a known order. The zero value is valid.
+func (s Sort) Valid() bool {
+	switch s {
+	case "", SortOldest, SortNewest, SortLargest, SortSmallest:
+		return true
+	}
+
+	return false
+}
+
+// Summary describes every transaction a filter matches, not just one page of
+// them, so a paged list can still show what the whole selection adds up to.
+type Summary struct {
+	Count int
+	// Income and Expense are positive sums in cents, whatever sign the stored
+	// amounts carry.
+	Income  int64
+	Expense int64
 }
 
 func (s *Service) Create(ctx context.Context, params CreateParams) (*Transaction, error) {
@@ -79,6 +123,12 @@ func (s *Service) DetachDocument(ctx context.Context, txID uuid.UUID) error {
 
 func (s *Service) List(ctx context.Context, filter ListFilter) ([]*Transaction, error) {
 	return s.repo.ListTransactions(ctx, filter)
+}
+
+// Summarize counts and totals what filter matches. Sort, Limit and Offset are
+// ignored.
+func (s *Service) Summarize(ctx context.Context, filter ListFilter) (Summary, error) {
+	return s.repo.SummarizeTransactions(ctx, filter)
 }
 
 func (s *Service) Update(ctx context.Context, tx *Transaction) error {
