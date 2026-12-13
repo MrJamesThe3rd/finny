@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MrJamesThe3rd/finny/internal/auth"
+	"github.com/MrJamesThe3rd/finny/internal/authz"
 	"github.com/MrJamesThe3rd/finny/internal/httputil"
 	"github.com/MrJamesThe3rd/finny/internal/org"
 )
@@ -74,26 +75,39 @@ func RequireOrg(memberships MembershipGetter) func(http.Handler) http.Handler {
 	}
 }
 
-// RequireOwner rejects a caller who is not an owner of the active
-// organization. Must be used after RequireOrg.
-func RequireOwner(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		membership, err := org.CurrentMembership(r.Context())
-		if err != nil {
-			// RequireOrg did not run: a routing bug, not a client error.
-			slog.Error("RequireOwner without RequireOrg", "path", r.URL.Path)
-			httputil.InternalError(w)
+// RequirePermission rejects a caller whose role in the active organization
+// does not grant p. Every route inside RequireOrg carries one: router_test.go
+// walks the routes to check. Must be used after RequireOrg.
+func RequirePermission(p authz.Permission) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if Authorize(w, r, p) {
+				next.ServeHTTP(w, r)
+			}
+		})
+	}
+}
 
-			return
-		}
+// Authorize is RequirePermission for checks that depend on the request, such
+// as the status a transaction moves to or the role of the member acted on.
+// It writes the error response and returns false when the caller may not
+// proceed.
+func Authorize(w http.ResponseWriter, r *http.Request, p authz.Permission) bool {
+	membership, err := org.CurrentMembership(r.Context())
+	if err != nil {
+		// RequireOrg did not run: a routing bug, not a client error.
+		slog.Error("permission check without RequireOrg", "path", r.URL.Path)
+		httputil.InternalError(w)
 
-		if membership.Role != org.RoleOwner {
-			httputil.WriteError(w, http.StatusForbidden, "ROLE_FORBIDDEN",
-				"This action is restricted to the organization's owner.")
+		return false
+	}
 
-			return
-		}
+	if !authz.Can(membership.Role, p) {
+		httputil.WriteError(w, http.StatusForbidden, "ROLE_FORBIDDEN",
+			"Your role in this organization does not allow this.")
 
-		next.ServeHTTP(w, r)
-	})
+		return false
+	}
+
+	return true
 }

@@ -12,9 +12,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/MrJamesThe3rd/finny/internal/authz"
 	finnyMiddleware "github.com/MrJamesThe3rd/finny/internal/http/middleware"
 	"github.com/MrJamesThe3rd/finny/internal/httputil"
-	"github.com/MrJamesThe3rd/finny/internal/org"
 	"github.com/MrJamesThe3rd/finny/internal/transaction"
 )
 
@@ -27,40 +27,26 @@ func NewHandler(svc *transaction.Service) *Handler {
 }
 
 func (h *Handler) Routes(r chi.Router) {
-	r.Post("/", h.create)
-	r.Get("/", h.list)
-	r.Get("/{id}", h.get)
-	r.With(finnyMiddleware.RequireOwner).Delete("/{id}", h.delete)
-	r.Patch("/{id}/status", h.updateStatus)
-	r.Patch("/{id}", h.update)
+	read := finnyMiddleware.RequirePermission(authz.Perm("transactions", "read"))
+	update := finnyMiddleware.RequirePermission(authz.Perm("transactions", "update"))
+
+	r.With(finnyMiddleware.RequirePermission(authz.Perm("transactions", "create"))).Post("/", h.create)
+	r.With(read).Get("/", h.list)
+	r.With(read).Get("/{id}", h.get)
+	r.With(finnyMiddleware.RequirePermission(authz.Perm("transactions", "delete"))).Delete("/{id}", h.delete)
+	// Both writes can change the status; allowStatus checks the one it moves to.
+	r.With(update).Patch("/{id}/status", h.updateStatus)
+	r.With(update).Patch("/{id}", h.update)
 }
 
-// allowStatus enforces the owner-only transitions. It is applied to BOTH
-// status-writing paths: PATCH /{id} infers a status from the no_invoice flag,
-// so gating only PATCH /{id}/status leaves the policy bypassable. PATCH /{id}
-// calls it only when the inferred status differs from the stored one.
-// Writes the error response and returns false when the caller may not proceed.
+// allowStatus checks the caller may move a transaction to status. It is
+// applied to BOTH status-writing paths: PATCH /{id} infers a status from the
+// no_invoice flag, so gating only PATCH /{id}/status leaves the policy
+// bypassable. PATCH /{id} calls it only when the inferred status differs from
+// the stored one. Writes the error response and returns false when the caller
+// may not proceed.
 func allowStatus(w http.ResponseWriter, r *http.Request, status transaction.Status) bool {
-	if !transaction.OwnerOnlyStatus(status) {
-		return true
-	}
-
-	membership, err := org.CurrentMembership(r.Context())
-	if err != nil {
-		slog.Error("no membership in context", "path", r.URL.Path)
-		httputil.InternalError(w)
-
-		return false
-	}
-
-	if membership.Role != org.RoleOwner {
-		httputil.WriteError(w, http.StatusForbidden, "ROLE_FORBIDDEN",
-			"Only the organization's owner may set this status.")
-
-		return false
-	}
-
-	return true
+	return finnyMiddleware.Authorize(w, r, authz.StatusPerm(string(status)))
 }
 
 type createTransactionRequest struct {

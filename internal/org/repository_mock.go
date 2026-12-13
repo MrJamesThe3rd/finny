@@ -55,6 +55,20 @@ func (mr *MockRepositoryMockRecorder) AddMember(ctx, m any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddMember", reflect.TypeOf((*MockRepository)(nil).AddMember), ctx, m)
 }
 
+// ChangeRole mocks base method.
+func (m *MockRepository) ChangeRole(ctx context.Context, orgID, userID uuid.UUID, role Role, may MayActOn) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ChangeRole", ctx, orgID, userID, role, may)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ChangeRole indicates an expected call of ChangeRole.
+func (mr *MockRepositoryMockRecorder) ChangeRole(ctx, orgID, userID, role, may any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ChangeRole", reflect.TypeOf((*MockRepository)(nil).ChangeRole), ctx, orgID, userID, role, may)
+}
+
 // CreateWithOwner mocks base method.
 func (m *MockRepository) CreateWithOwner(ctx context.Context, o *Organization, ownerID uuid.UUID) error {
 	m.ctrl.T.Helper()
@@ -85,10 +99,10 @@ func (mr *MockRepositoryMockRecorder) GetMembership(ctx, userID, orgID any) *gom
 }
 
 // ListForUser mocks base method.
-func (m *MockRepository) ListForUser(ctx context.Context, userID uuid.UUID) ([]*Organization, error) {
+func (m *MockRepository) ListForUser(ctx context.Context, userID uuid.UUID) ([]*UserOrganization, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ListForUser", ctx, userID)
-	ret0, _ := ret[0].([]*Organization)
+	ret0, _ := ret[0].([]*UserOrganization)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -99,16 +113,31 @@ func (mr *MockRepositoryMockRecorder) ListForUser(ctx, userID any) *gomock.Call 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListForUser", reflect.TypeOf((*MockRepository)(nil).ListForUser), ctx, userID)
 }
 
-// RevokeMember mocks base method.
-func (m *MockRepository) RevokeMember(ctx context.Context, orgID, userID uuid.UUID) error {
+// ListMembers mocks base method.
+func (m *MockRepository) ListMembers(ctx context.Context, orgID uuid.UUID) ([]*Member, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "RevokeMember", ctx, orgID, userID)
+	ret := m.ctrl.Call(m, "ListMembers", ctx, orgID)
+	ret0, _ := ret[0].([]*Member)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListMembers indicates an expected call of ListMembers.
+func (mr *MockRepositoryMockRecorder) ListMembers(ctx, orgID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListMembers", reflect.TypeOf((*MockRepository)(nil).ListMembers), ctx, orgID)
+}
+
+// RevokeMember mocks base method.
+func (m *MockRepository) RevokeMember(ctx context.Context, orgID, userID uuid.UUID, may MayActOn) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RevokeMember", ctx, orgID, userID, may)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // RevokeMember indicates an expected call of RevokeMember.
-func (mr *MockRepositoryMockRecorder) RevokeMember(ctx, orgID, userID any) *gomock.Call {
+func (mr *MockRepositoryMockRecorder) RevokeMember(ctx, orgID, userID, may any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RevokeMember", reflect.TypeOf((*MockRepository)(nil).RevokeMember), ctx, orgID, userID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RevokeMember", reflect.TypeOf((*MockRepository)(nil).RevokeMember), ctx, orgID, userID, may)
 }

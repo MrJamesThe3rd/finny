@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MrJamesThe3rd/finny/internal/auth"
+	"github.com/MrJamesThe3rd/finny/internal/authz"
 	finnyMiddleware "github.com/MrJamesThe3rd/finny/internal/http/middleware"
 	"github.com/MrJamesThe3rd/finny/internal/org"
 )
@@ -182,7 +183,7 @@ func TestRequireOrg_CacheHeaders(t *testing.T) {
 	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 }
 
-func TestRequireOwner(t *testing.T) {
+func TestRequirePermission(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -194,14 +195,20 @@ func TestRequireOwner(t *testing.T) {
 		wantCalled bool
 	}{
 		{
-			name:       "Owner",
-			giveRole:   org.RoleOwner,
+			name:       "Granted",
+			giveRole:   org.RoleManager,
 			wantStatus: http.StatusOK,
 			wantCalled: true,
 		},
 		{
-			name:       "Accountant",
+			name:       "NotGranted",
 			giveRole:   org.RoleAccountant,
+			wantStatus: http.StatusForbidden,
+			wantCode:   "ROLE_FORBIDDEN",
+		},
+		{
+			name:       "UnknownRole",
+			giveRole:   org.Role("intruder"),
 			wantStatus: http.StatusForbidden,
 			wantCode:   "ROLE_FORBIDDEN",
 		},
@@ -231,7 +238,7 @@ func TestRequireOwner(t *testing.T) {
 			}
 
 			rec := httptest.NewRecorder()
-			finnyMiddleware.RequireOwner(next).ServeHTTP(rec, req)
+			finnyMiddleware.RequirePermission(authz.Perm("backends", "manage"))(next).ServeHTTP(rec, req)
 
 			assert.Equal(t, tt.wantStatus, rec.Code)
 			assert.Equal(t, tt.wantCalled, called, "handler reached")

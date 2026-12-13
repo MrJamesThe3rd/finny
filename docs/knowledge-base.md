@@ -134,7 +134,7 @@ internal/http/<domain>/handler.go   chi handlers calling the service
 /api/v1/auth                     public
 /api/v1/admin/users              admin only          — outside the org gate
 /api/v1/orgs                     list / create       — outside the org gate
-/api/v1/orgs/members             owner-only, addressed by X-Org-ID
+/api/v1/orgs/members             members:read, then members:<role>, by X-Org-ID
 /api/v1/transactions             + /{id}/document    ┐
 /api/v1/import                                       │ all org-scoped:
 /api/v1/matching                                     │ RequireOrg applies
@@ -164,11 +164,17 @@ The tenant boundary is the organization. Read this before touching any store.
   accessor; adding an infallible one rebuilds the bug it was designed out of.
 - **`document_locations` has no `org_id`.** It is scoped by an `EXISTS` join
   through `documents`, so a second copy of the owner cannot drift from the first.
-- **Roles**: `owner` and `accountant`. Owner-only: `no_invoice` and `draft`
-  statuses, deleting transactions and documents, backend config writes, member
-  management. An accountant *may* push a movement back to `pending_invoice`.
-  The policy is a pure `transaction.OwnerOnlyStatus(Status)` compared at the
-  HTTP boundary — `transaction` must never import `org.Role`.
+- **Roles**: `owner`, `manager`, `accountant`, `viewer`, each inheriting the
+  one below it. What each may do is the Casbin policy in
+  `internal/authz/policy.csv`, embedded in the binary; `authz_test.go` spells
+  out the whole matrix, and a `chi.Walk` test fails any org route without a
+  `RequirePermission`. Checks that depend on a value carry it in the resource:
+  `transaction_status:<status>` (`no_invoice` and `draft` are manager and up),
+  `members:<role>` (only owners manage owners; a role change needs both the old
+  and the new role). The member's current role is checked inside the store's
+  locked transaction, through an `org.MayActOn` callback, so `org` never
+  imports `authz`. "An organization keeps one owner" is a data rule, enforced
+  in the store under the same lock, not a permission.
   **Two paths write status**: `PATCH /transactions/{id}/status` and
   `PATCH /transactions/{id}`, which infers status from the `no_invoice` flag.
   Both are gated; gating only the first leaves the policy bypassable.
