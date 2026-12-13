@@ -155,6 +155,26 @@ paths:
     patch:
       operationId: updateTransaction
       summary: Update a transaction
+      description: |
+        Applies the fields present in the body. The status is re-inferred only
+        when an input to inference changes, so a status set by hand through
+        `PATCH /transactions/{id}/status` survives a save that leaves those
+        inputs alone:
+
+        - `no_invoice` that differs from the current state (true only when the
+          status is `no_invoice`) sets `no_invoice` when true, and re-infers
+          when false. Absent, or equal to the current state, it changes
+          nothing, and a `no_invoice` transaction stays `no_invoice`.
+        - `description` re-infers only when it goes from empty to non-empty or
+          back. Editing the text of a non-empty description keeps the status.
+        - `amount`, `type` and `date` never change the status.
+
+        Inference gives `complete` with a description and a document,
+        `pending_invoice` with a description only, and `draft` without one.
+
+        Setting `no_invoice` or `draft` is reserved to the organization's
+        owner. The check applies only when the status actually changes, so any
+        member may edit a transaction already in one of those statuses.
       tags: [Transactions]
       requestBody:
         required: true
@@ -171,6 +191,8 @@ paths:
                 $ref: '#/components/schemas/Transaction'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -194,6 +216,8 @@ paths:
           description: Status updated
         '400':
           $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -849,6 +873,9 @@ components:
           format: date-time
         no_invoice:
           type: boolean
+          description: |
+            Omit to leave the status alone. A value equal to the current state
+            is also no change; see the operation for the full rule.
 
     UpdateStatusRequest:
       type: object
