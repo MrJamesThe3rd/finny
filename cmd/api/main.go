@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -45,6 +46,13 @@ func main() {
 		os.Exit(1)
 	}
 	defer db.Close()
+
+	if cfg.DB.MigrateOnStart {
+		if err := database.Migrate(context.Background(), db); err != nil {
+			slog.Error("failed to migrate database", "error", err)
+			os.Exit(1)
+		}
+	}
 
 	backends := document.NewRegistry()
 	backends.Register("paperless", paperless.Backends{AllowPrivate: cfg.Storage.AllowPrivateBackendHosts}.New)

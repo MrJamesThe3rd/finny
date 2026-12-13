@@ -34,6 +34,14 @@ func main() {
 	}
 	defer db.Close()
 
+	// The user row below is created by a migration, so a fresh database must
+	// be migrated first. Always on: the seeder is a dev tool, and running it
+	// before the API has ever started is the common first-run order.
+	if err := database.Migrate(context.Background(), db); err != nil {
+		slog.Error("failed to migrate database", "error", err)
+		os.Exit(1)
+	}
+
 	email := envOr("SEED_EMAIL", "admin@finny.local")
 	username := envOr("SEED_USERNAME", "admin")
 	name := envOr("SEED_NAME", "Admin")

@@ -17,13 +17,13 @@ import (
 
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib" // database/sql driver, as cmd/api uses
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/MrJamesThe3rd/finny/internal/auth"
+	"github.com/MrJamesThe3rd/finny/internal/database"
 	"github.com/MrJamesThe3rd/finny/internal/org"
 	orgstore "github.com/MrJamesThe3rd/finny/internal/org/store"
 )
@@ -51,7 +51,14 @@ func runSuite(m *testing.M) (int, error) {
 	ctx := context.Background()
 
 	if err := checkDocker(ctx); err != nil {
+		// In CI a skip would turn the whole isolation suite green without
+		// running it, so a missing Docker daemon there is a failure.
+		if os.Getenv("CI") != "" {
+			return 0, fmt.Errorf("docker is required in CI: %w", err)
+		}
+
 		dockerErr = err
+
 		return m.Run(), nil
 	}
 
@@ -89,7 +96,7 @@ func runSuite(m *testing.M) (int, error) {
 
 	defer db.Close() //nolint:errcheck
 
-	if err := migrate(db); err != nil {
+	if err := database.Migrate(ctx, db); err != nil {
 		return 0, err
 	}
 
@@ -105,20 +112,6 @@ func checkDocker(ctx context.Context) error {
 	}
 
 	return provider.Health(ctx)
-}
-
-func migrate(db *sql.DB) error {
-	goose.SetLogger(goose.NopLogger())
-
-	if err := goose.SetDialect("postgres"); err != nil {
-		return fmt.Errorf("setting goose dialect: %w", err)
-	}
-
-	if err := goose.Up(db, "../../migrations"); err != nil {
-		return fmt.Errorf("applying migrations: %w", err)
-	}
-
-	return nil
 }
 
 // requireDB skips loudly when there is no database to test against.

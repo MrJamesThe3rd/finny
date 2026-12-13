@@ -19,7 +19,10 @@ type Config struct {
 		User     string `envconfig:"DB_USER" default:"postgres"`
 		Password string `envconfig:"DB_PASSWORD" default:""`
 		Name     string `envconfig:"DB_NAME" default:"finny"`
-		// Helper to construct connection string if needed, or we can build it in main
+
+		// MigrateOnStart applies pending migrations before the API serves.
+		// Turn it off to run migrations as a separate, deliberate step.
+		MigrateOnStart bool `envconfig:"DB_MIGRATEONSTART" default:"true"`
 	}
 
 	Server struct {

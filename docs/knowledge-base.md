@@ -53,7 +53,7 @@ no invoice (taxes, social security, transfers, salary).
 | Area | State |
 |---|---|
 | HTTP API | chi router, `/api/v1`, JWT-authenticated except `/auth` |
-| Persistence | PostgreSQL via pgx/v5, Goose migrations (9) |
+| Persistence | PostgreSQL via pgx/v5, Goose migrations (9), embedded in the binaries and applied on API start (`DB_MIGRATEONSTART`) |
 | Auth | JWT HS256 access tokens + hashed refresh tokens, bcrypt passwords, admin flag |
 | **Tenancy** | **Organizations + memberships; every scoped row carries `org_id`; `X-Org-ID` per request** |
 | **Audit** | **Append-only `audit_log`, written in the same transaction as each change** |
@@ -62,13 +62,16 @@ no invoice (taxes, social security, transfers, salary).
 | Matching | Learned raw→preferred description mappings |
 | Export | Filter period, download documents, generate summary |
 | Commands | `cmd/api`, `cmd/seed` |
-| Tests | 12 packages with tests (21 files), all passing; tenant isolation runs against a real Postgres via testcontainers under plain `make test` |
+| Tests | 12 packages with tests (21 files), all passing; tenant isolation runs against a real Postgres via testcontainers under plain `make test` — it skips without Docker locally, but fails under `CI` |
+| CI | GitHub Actions: gofmt, build, vet, `go test -race` (isolation suite included), Docker image build |
 
 ### Frontend (`finny-web/`) — React + TypeScript
 
 Vite, TanStack Query, Zustand (auth + theme), react-router v6, `openapi-fetch`
-with types generated from the OpenAPI spec. Vitest + MSW v2: 15 test files, 73
-tests passing.
+with types generated from the OpenAPI spec. Vitest + MSW v2: 19 test files, 81
+tests passing. Node is pinned in `.nvmrc` (26); test workers run with
+`--no-experimental-webstorage` so Node's own `localStorage` does not shadow
+jsdom's. CI runs typecheck, lint, format check, tests and build.
 
 Routes: `/login`, `/transactions`, `/import`, `/export`, `/settings/backends`.
 
@@ -82,8 +85,11 @@ organization's rows on screen.
 
 ### Repository layout — important
 
-`finny/` and `finny-web/` are **two separate git repos**. `finny-proj/` is *not* a
-repo, so `CLAUDE.md`, `Makefile` and `seeds/` are currently unversioned. Note also
+`finny/` and `finny-web/` are **two separate git repos**, checked out side by
+side (`npm run gen:api` reads `../finny/api/openapi.yaml`). An earlier
+`finny-proj/` wrapper held an unversioned `CLAUDE.md`, `Makefile` and `seeds/`;
+the local stack no longer depends on it — `make dev` in `finny/` is the entry
+point (see the README). Note also
 `finny/.gitignore` ignores `docs/plans/`, and `finny-web/.gitignore` ignores
 `docs` entirely.
 
@@ -366,7 +372,6 @@ with my NIF?"), not a retrieval mechanism — and it only ever covers the PT tai
 | No rate limiting anywhere | `/auth/login` accepts unlimited attempts. bcrypt cost 12 slows an attacker; nothing stops them. |
 | No security headers | No HSTS, `X-Content-Type-Options`, frame options or CSP on any response. |
 | Server has no timeouts | `cmd/api/main.go` is a bare `ListenAndServe`: no read/write timeouts, no graceful shutdown, no health route. |
-| No CI | `.github/` does not exist. `make test` is the only gate, run by hand. |
 | Tokens live in `localStorage` | An XSS now reaches every organization an accountant serves, not one company's books. |
 | No pagination | `ListTransactions` returns every row for the organization on every load. |
 | Cross-export duplicates | `FindDuplicates` is exact-match only; see §6. |

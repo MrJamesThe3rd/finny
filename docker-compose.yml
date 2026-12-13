@@ -23,6 +23,9 @@ services:
     env_file: .env
     environment:
       DB_HOST: db
+    volumes:
+      # STORAGE_LOCALROOT defaults to ./data/documents, i.e. /app/data/documents.
+      - documents:/app/data/documents
     depends_on:
       db:
         condition: service_healthy
@@ -38,3 +41,4 @@ services:
 
 volumes:
   postgres_data:
+  documents:

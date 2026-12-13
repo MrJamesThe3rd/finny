@@ -122,7 +122,7 @@ rule that a dependency must beat "a few lines of our own". The frontend has
 - **Tokens live in `localStorage`.** The honest fix is an httpOnly refresh
   cookie plus a CSRF strategy, which is a backend change too. Decide
   deliberately; it is the single biggest change to the XSS blast radius.
-- No CSP for the SPA. No error boundary — a thrown render error blanks the app.
+- No CSP for the SPA. *(Error boundary: done — `ErrorBoundary` wraps the app.)*
 - Two tabs refreshing concurrently still race; one gets signed out.
 
 ### Third-party libraries to evaluate (frontend)
@@ -162,8 +162,10 @@ rule that a dependency must beat "a few lines of our own". The frontend has
 
 ### Also
 
-- **There is no CI.** `.github/` does not exist and `make test` is run by hand.
-  Cheap, and it is what keeps every item above from regressing.
+- ~~**There is no CI.**~~ Done 2026-12-13: GitHub Actions in both repos, plus
+  a one-command local stack (`make dev`) with migrations applied on API start.
+  Not yet covered: `golangci-lint` (blocked on the lint findings above) and a
+  check that `finny-web`'s generated API types match this repo's spec.
 
 ---
 
