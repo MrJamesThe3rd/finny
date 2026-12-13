@@ -60,6 +60,7 @@ func (s *Service) Create(ctx context.Context, ownerID uuid.UUID, params CreateOr
 
 // AddMember grants userID the given role in orgID. Re-granting a revoked
 // membership reactivates the existing row rather than adding a second one.
+// Returns ErrMemberExists if userID is already an active member.
 func (s *Service) AddMember(ctx context.Context, orgID, userID uuid.UUID, role Role) error {
 	if !role.Valid() {
 		return ErrInvalidRole

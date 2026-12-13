@@ -561,7 +561,10 @@ paths:
       description: >
         Owner-only. The organization is the one in X-Org-ID rather than a path
         segment: the caller's role is resolved from that header, so a
-        path-addressed form would need both to agree.
+        path-addressed form would need both to agree. Re-adding a revoked
+        member restores their access with the given role. Adding someone who
+        is already an active member returns 409 `MEMBER_EXISTS` and leaves
+        their role unchanged.
       tags: [Organizations]
       requestBody:
         required: true
@@ -576,6 +579,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
 
