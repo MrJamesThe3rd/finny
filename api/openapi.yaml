@@ -57,6 +57,9 @@ paths:
     get:
       operationId: listTransactions
       summary: List transactions
+      description: |
+        One page of the organization's transactions, with the count and totals
+        of every transaction the filters match. Malformed parameters are a 400.
       tags: [Transactions]
       parameters:
         - name: status
@@ -65,25 +68,52 @@ paths:
             $ref: '#/components/schemas/TransactionStatus'
         - name: start_date
           in: query
+          description: Inclusive.
           schema:
             type: string
             format: date
             example: '2024-01-01'
         - name: end_date
           in: query
+          description: Inclusive; the whole day is in range.
           schema:
             type: string
             format: date
             example: '2024-12-31'
+        - name: q
+          in: query
+          description: |
+            Every whitespace-separated term must appear in the description or
+            the raw bank description. Case and accents are ignored.
+          schema:
+            type: string
+            example: nos fatura
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [newest, oldest, largest, smallest]
+            default: newest
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
       responses:
         '200':
-          description: List of transactions
+          description: A page of transactions
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/Transaction'
+                $ref: '#/components/schemas/TransactionPage'
         '400':
           $ref: '#/components/responses/BadRequest'
         '500':
@@ -733,6 +763,25 @@ components:
           format: date-time
           nullable: true
 
+    TransactionPage:
+      type: object
+      required: [items, total, income, expense]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Transaction'
+        total:
+          type: integer
+          description: How many transactions match the filters, across all pages.
+        income:
+          type: integer
+          format: int64
+          description: Sum of matching income in cents, across all pages.
+        expense:
+          type: integer
+          format: int64
+          description: Sum of matching expenses in cents, positive, across all pages.
     Document:
       type: object
       properties:

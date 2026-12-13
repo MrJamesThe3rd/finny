@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -186,31 +187,14 @@ func (s *Store) ListTransactions(ctx context.Context, filter transaction.ListFil
 		return nil, err
 	}
 
-	query := `SELECT ` + selectTransactionColumns + transactionJoin +
-		`WHERE t.deleted_at IS NULL AND t.org_id = $1`
+	where, args := listWhere(orgID, filter)
 
-	args := []any{orgID}
-	argIdx := 2
+	query := `SELECT ` + selectTransactionColumns + transactionJoin + where + orderBy(filter.Sort)
 
-	if filter.Status != nil {
-		query += fmt.Sprintf(" AND t.status = $%d", argIdx)
-		args = append(args, *filter.Status)
-		argIdx++
+	if filter.Limit > 0 {
+		args = append(args, filter.Limit, filter.Offset)
+		query += fmt.Sprintf(" LIMIT $%d OFFSET $%d", len(args)-1, len(args))
 	}
-
-	if filter.StartDate != nil {
-		query += fmt.Sprintf(" AND t.date >= $%d", argIdx)
-		args = append(args, *filter.StartDate)
-		argIdx++
-	}
-
-	if filter.EndDate != nil {
-		query += fmt.Sprintf(" AND t.date <= $%d", argIdx)
-		args = append(args, *filter.EndDate)
-		argIdx++
-	}
-
-	query += " ORDER BY t.date ASC"
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -230,6 +214,84 @@ func (s *Store) ListTransactions(ctx context.Context, filter transaction.ListFil
 	}
 
 	return txs, rows.Err()
+}
+
+func (s *Store) SummarizeTransactions(ctx context.Context, filter transaction.ListFilter) (transaction.Summary, error) {
+	orgID, err := org.OrgID(ctx)
+	if err != nil {
+		return transaction.Summary{}, err
+	}
+
+	where, args := listWhere(orgID, filter)
+
+	// ABS: amounts are not stored with one sign convention — imports and the
+	// API differ — so type, not sign, decides which side a row counts on.
+	query := `SELECT COUNT(*),
+		COALESCE(SUM(ABS(t.amount)) FILTER (WHERE t.type = 'income'), 0),
+		COALESCE(SUM(ABS(t.amount)) FILTER (WHERE t.type = 'expense'), 0)
+		FROM transactions t ` + where
+
+	var sum transaction.Summary
+	if err := s.db.QueryRowContext(ctx, query, args...).Scan(&sum.Count, &sum.Income, &sum.Expense); err != nil {
+		return transaction.Summary{}, fmt.Errorf("summarizing transactions: %w", err)
+	}
+
+	return sum, nil
+}
+
+// listWhere is the WHERE clause shared by the list and its summary, so the
+// totals always describe exactly the rows the list pages through.
+func listWhere(orgID uuid.UUID, filter transaction.ListFilter) (string, []any) {
+	where := `WHERE t.deleted_at IS NULL AND t.org_id = $1`
+	args := []any{orgID}
+
+	add := func(clause string, arg any) {
+		args = append(args, arg)
+		where += fmt.Sprintf(clause, len(args))
+	}
+
+	if filter.Status != nil {
+		add(" AND t.status = $%d", *filter.Status)
+	}
+
+	if filter.StartDate != nil {
+		add(" AND t.date >= $%d", *filter.StartDate)
+	}
+
+	if filter.EndDate != nil {
+		add(" AND t.date <= $%d", *filter.EndDate)
+	}
+
+	// One predicate per term, so "nos fatura" finds "FATURA NOS" too.
+	// unaccent on both sides: bank exports drop accents that descriptions
+	// typed by hand keep.
+	for _, term := range strings.Fields(filter.Query) {
+		add(" AND unaccent(t.description || ' ' || COALESCE(t.raw_description, '')) ILIKE unaccent($%d)",
+			"%"+escapeLike(term)+"%")
+	}
+
+	return where, args
+}
+
+// escapeLike makes a search term match literally: % and _ are LIKE wildcards,
+// and \ is ILIKE's default escape character.
+func escapeLike(term string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(term)
+}
+
+// orderBy ends every order on t.id, so rows that tie on date or amount keep
+// one order between requests and no row shows up on two pages, or on none.
+func orderBy(sort transaction.Sort) string {
+	switch sort {
+	case transaction.SortNewest:
+		return " ORDER BY t.date DESC, t.created_at DESC, t.id"
+	case transaction.SortLargest:
+		return " ORDER BY ABS(t.amount) DESC, t.date DESC, t.id"
+	case transaction.SortSmallest:
+		return " ORDER BY ABS(t.amount) ASC, t.date DESC, t.id"
+	default:
+		return " ORDER BY t.date ASC, t.created_at ASC, t.id"
+	}
 }
 
 func (s *Store) UpdateTransaction(ctx context.Context, tx *transaction.Transaction) error {

@@ -42,6 +42,20 @@ func (m *MockRepository) EXPECT() *MockRepositoryMockRecorder {
 	return m.recorder
 }
 
+// AttachDocument mocks base method.
+func (m *MockRepository) AttachDocument(ctx context.Context, txID, documentID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AttachDocument", ctx, txID, documentID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// AttachDocument indicates an expected call of AttachDocument.
+func (mr *MockRepositoryMockRecorder) AttachDocument(ctx, txID, documentID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AttachDocument", reflect.TypeOf((*MockRepository)(nil).AttachDocument), ctx, txID, documentID)
+}
+
 // BeginImport mocks base method.
 func (m *MockRepository) BeginImport(ctx context.Context, minDate, maxDate time.Time) (ImportTx, error) {
 	m.ctrl.T.Helper()
@@ -85,6 +99,20 @@ func (mr *MockRepositoryMockRecorder) DeleteTransaction(ctx, id any) *gomock.Cal
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteTransaction", reflect.TypeOf((*MockRepository)(nil).DeleteTransaction), ctx, id)
 }
 
+// DetachDocument mocks base method.
+func (m *MockRepository) DetachDocument(ctx context.Context, txID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DetachDocument", ctx, txID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// DetachDocument indicates an expected call of DetachDocument.
+func (mr *MockRepositoryMockRecorder) DetachDocument(ctx, txID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DetachDocument", reflect.TypeOf((*MockRepository)(nil).DetachDocument), ctx, txID)
+}
+
 // GetTransaction mocks base method.
 func (m *MockRepository) GetTransaction(ctx context.Context, id uuid.UUID) (*Transaction, error) {
 	m.ctrl.T.Helper()
@@ -115,32 +143,19 @@ func (mr *MockRepositoryMockRecorder) ListTransactions(ctx, filter any) *gomock.
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListTransactions", reflect.TypeOf((*MockRepository)(nil).ListTransactions), ctx, filter)
 }
 
-// AttachDocument mocks base method.
-func (m *MockRepository) AttachDocument(ctx context.Context, txID uuid.UUID, documentID uuid.UUID) error {
+// SummarizeTransactions mocks base method.
+func (m *MockRepository) SummarizeTransactions(ctx context.Context, filter ListFilter) (Summary, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "AttachDocument", ctx, txID, documentID)
-	ret0, _ := ret[0].(error)
-	return ret0
+	ret := m.ctrl.Call(m, "SummarizeTransactions", ctx, filter)
+	ret0, _ := ret[0].(Summary)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
-// AttachDocument indicates an expected call of AttachDocument.
-func (mr *MockRepositoryMockRecorder) AttachDocument(ctx, txID, documentID any) *gomock.Call {
+// SummarizeTransactions indicates an expected call of SummarizeTransactions.
+func (mr *MockRepositoryMockRecorder) SummarizeTransactions(ctx, filter any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AttachDocument", reflect.TypeOf((*MockRepository)(nil).AttachDocument), ctx, txID, documentID)
-}
-
-// DetachDocument mocks base method.
-func (m *MockRepository) DetachDocument(ctx context.Context, txID uuid.UUID) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DetachDocument", ctx, txID)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// DetachDocument indicates an expected call of DetachDocument.
-func (mr *MockRepositoryMockRecorder) DetachDocument(ctx, txID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DetachDocument", reflect.TypeOf((*MockRepository)(nil).DetachDocument), ctx, txID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SummarizeTransactions", reflect.TypeOf((*MockRepository)(nil).SummarizeTransactions), ctx, filter)
 }
 
 // UpdateStatus mocks base method.
