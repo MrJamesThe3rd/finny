@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 
+	"github.com/MrJamesThe3rd/finny/internal/authz"
 	authHandler "github.com/MrJamesThe3rd/finny/internal/http/auth"
 	documentHandler "github.com/MrJamesThe3rd/finny/internal/http/document"
 	"github.com/MrJamesThe3rd/finny/internal/http/export"
@@ -125,7 +126,9 @@ func New(
 
 				r.Route("/members", func(r chi.Router) {
 					r.Use(finnyMiddleware.RequireOrg(memberships))
-					r.Use(finnyMiddleware.RequireOwner)
+					// Seeing the members is the floor; acting on one also
+					// needs members:<their role>, checked in the handler.
+					r.Use(finnyMiddleware.RequirePermission(authz.Perm("members", "read")))
 					orgV1.MemberRoutes(r)
 				})
 			})
@@ -149,6 +152,7 @@ func New(
 					// The confirm step posts back every row of the file as
 					// JSON, so both kinds of body get the import cap.
 					r.Use(finnyMiddleware.LimitBody(maxImport, maxImport))
+					r.Use(finnyMiddleware.RequirePermission(authz.Perm("import", "run")))
 					importV1.Routes(r)
 				})
 
@@ -156,7 +160,10 @@ func New(
 					matchingV1.Routes(r)
 				})
 
-				r.Route("/export", exportV1.Routes)
+				r.Route("/export", func(r chi.Router) {
+					r.Use(finnyMiddleware.RequirePermission(authz.Perm("export", "run")))
+					exportV1.Routes(r)
+				})
 
 				r.Route("/backends", func(r chi.Router) {
 					r.Use(middleware.AllowContentType("application/json"))

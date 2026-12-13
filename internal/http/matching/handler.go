@@ -6,6 +6,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/MrJamesThe3rd/finny/internal/authz"
+	finnyMiddleware "github.com/MrJamesThe3rd/finny/internal/http/middleware"
 	"github.com/MrJamesThe3rd/finny/internal/httputil"
 	"github.com/MrJamesThe3rd/finny/internal/matching"
 )
@@ -19,8 +21,9 @@ func NewHandler(svc *matching.Service) *Handler {
 }
 
 func (h *Handler) Routes(r chi.Router) {
-	r.Get("/suggest", h.suggest)
-	r.Post("/", h.learn)
+	r.With(finnyMiddleware.RequirePermission(authz.Perm("transactions", "read"))).Get("/suggest", h.suggest)
+	// Learning a description is part of editing one.
+	r.With(finnyMiddleware.RequirePermission(authz.Perm("transactions", "update"))).Post("/", h.learn)
 }
 
 type suggestResponse struct {

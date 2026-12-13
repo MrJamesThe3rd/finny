@@ -181,9 +181,10 @@ paths:
         Inference gives `complete` with a description and a document,
         `pending_invoice` with a description only, and `draft` without one.
 
-        Setting `no_invoice` or `draft` is reserved to the organization's
-        owner. The check applies only when the status actually changes, so any
-        member may edit a transaction already in one of those statuses.
+        Setting a status needs `transaction_status:<status>:set`: `no_invoice`
+        and `draft` are for owners and managers. The check applies only when
+        the status actually changes, so an accountant may edit a transaction
+        already in one of those statuses.
       tags: [Transactions]
       requestBody:
         required: true
@@ -588,12 +589,31 @@ paths:
           $ref: '#/components/responses/InternalError'
 
   /orgs/members:
+    get:
+      operationId: listOrgMembers
+      summary: List the active organization's members
+      description: Any member may see who else is a member. Oldest first.
+      tags: [Organizations]
+      responses:
+        '200':
+          description: Members
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Member'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
     post:
       operationId: addOrgMember
       summary: Grant a user access to the active organization
       description: >
-        Owner-only. The organization is the one in X-Org-ID rather than a path
-        segment: the caller's role is resolved from that header, so a
+        Needs `members:<role>:manage` for the role being granted: owners and
+        managers, and only owners may add an owner. The organization is the
+        one in X-Org-ID rather than a path segment: the caller's role is resolved from that header, so a
         path-addressed form would need both to agree. Re-adding a revoked
         member restores their access with the given role. Adding someone who
         is already an active member returns 409 `MEMBER_EXISTS` and leaves
@@ -618,21 +638,50 @@ paths:
           $ref: '#/components/responses/InternalError'
 
   /orgs/members/{userID}:
+    parameters:
+      - name: userID
+        in: path
+        required: true
+        description: User UUID
+        schema:
+          type: string
+          format: uuid
+    patch:
+      operationId: changeOrgMemberRole
+      summary: Change a member's role in the active organization
+      description: >
+        Needs `members:<role>:manage` for both the member's current role and
+        the new one, so a manager can neither promote to nor demote from
+        owner. Setting the role a member already holds changes nothing.
+        Returns 409 `LAST_OWNER` rather than demote the organization's last
+        active owner: promote someone else first.
+      tags: [Organizations]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangeRoleRequest'
+      responses:
+        '204':
+          description: Role changed
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
     delete:
       operationId: revokeOrgMember
       summary: Revoke a member's access to the active organization
       description: >
-        Owner-only. Refuses to revoke an organization's last active owner,
-        which would permanently lock its owner-only routes.
+        Needs `members:<role>:manage` for the member's role. Returns 409
+        `LAST_OWNER` rather than remove the organization's last active owner.
       tags: [Organizations]
-      parameters:
-        - name: userID
-          in: path
-          required: true
-          description: User UUID
-          schema:
-            type: string
-            format: uuid
       responses:
         '204':
           description: Membership revoked
@@ -701,7 +750,8 @@ components:
       description: >
         Not permitted. ORG_FORBIDDEN when the caller is not an active member of
         the organization — identical whether it is absent or simply not theirs.
-        ROLE_FORBIDDEN when the action is restricted to the organization's owner.
+        ROLE_FORBIDDEN when the caller's role does not grant the permission
+        the action needs. GET /orgs lists each role's permissions.
       content:
         application/json:
           schema:
@@ -716,7 +766,45 @@ components:
   schemas:
     OrgRole:
       type: string
-      enum: [owner, accountant]
+      enum: [owner, manager, accountant, viewer]
+      description: >
+        owner: everything. manager: everything except managing owners and
+        deleting the organization. accountant: day-to-day bookkeeping, no
+        deleting and no managing people. viewer: read and export only.
+
+    Permission:
+      type: string
+      description: >
+        `resource:action`, as in internal/authz/policy.csv. Resources that
+        depend on a value carry it: `transaction_status:<status>:set`,
+        `members:<role>:manage`.
+      example: transactions:delete
+
+    Member:
+      type: object
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        email:
+          type: string
+        name:
+          type: string
+        username:
+          type: string
+        role:
+          $ref: '#/components/schemas/OrgRole'
+        joined_at:
+          type: string
+          format: date-time
+      required: [user_id, email, name, role, joined_at]
+
+    ChangeRoleRequest:
+      type: object
+      properties:
+        role:
+          $ref: '#/components/schemas/OrgRole'
+      required: [role]
 
     Organization:
       type: object
@@ -735,7 +823,16 @@ components:
         created_at:
           type: string
           format: date-time
-      required: [id, name, created_at]
+        role:
+          $ref: '#/components/schemas/OrgRole'
+        permissions:
+          type: array
+          description: >
+            Everything the caller's role allows in this organization. For
+            showing or hiding controls only: the server checks every request.
+          items:
+            $ref: '#/components/schemas/Permission'
+      required: [id, name, created_at, role, permissions]
 
     CreateOrgRequest:
       type: object

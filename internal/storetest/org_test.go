@@ -27,6 +27,7 @@ func TestOrgStore_ListForUser(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	assert.Equal(t, orgA.OrgID, got[0].ID)
+	assert.Equal(t, org.RoleOwner, got[0].Role)
 
 	// An accountant holds memberships in several organizations.
 	accountant := insertUser(t)
@@ -39,7 +40,8 @@ func TestOrgStore_ListForUser(t *testing.T) {
 
 	got, err = store.ListForUser(context.Background(), accountant)
 	require.NoError(t, err)
-	assert.Len(t, got, 2)
+	require.Len(t, got, 2)
+	assert.Equal(t, org.RoleAccountant, got[0].Role)
 }
 
 func TestOrgStore_GetMembership(t *testing.T) {
@@ -75,7 +77,7 @@ func TestOrgStore_GetMembership(t *testing.T) {
 		_, err := store.GetMembership(ctx, accountant, tn.OrgID)
 		require.NoError(t, err)
 
-		require.NoError(t, store.RevokeMember(tn.Ctx, tn.OrgID, accountant))
+		require.NoError(t, store.RevokeMember(tn.Ctx, tn.OrgID, accountant, allowAll))
 
 		_, err = store.GetMembership(ctx, accountant, tn.OrgID)
 		assert.ErrorIs(t, err, org.ErrNotFound, "a revoked member is refused on the next request")
@@ -90,8 +92,10 @@ func TestOrgStore_GetMembership(t *testing.T) {
 	})
 }
 
-// An organization that loses its last owner permanently 403s its own
-// owner-only routes, so the store refuses.
+func allowAll(org.Role) bool { return true }
+
+// An organization that loses its last owner has no one left who can manage
+// owners or delete it, so the store refuses.
 func TestOrgStore_RevokeMember_LastOwner(t *testing.T) {
 	t.Parallel()
 	requireDB(t)
@@ -99,7 +103,7 @@ func TestOrgStore_RevokeMember_LastOwner(t *testing.T) {
 	store := orgstore.New(testDB)
 	tn := newTenant(t, "Last Owner")
 
-	err := store.RevokeMember(tn.Ctx, tn.OrgID, tn.UserID)
+	err := store.RevokeMember(tn.Ctx, tn.OrgID, tn.UserID, allowAll)
 	assert.ErrorIs(t, err, org.ErrLastOwner)
 
 	// With a second owner it is allowed, and the org keeps one.
@@ -108,13 +112,13 @@ func TestOrgStore_RevokeMember_LastOwner(t *testing.T) {
 		UserID: second, OrgID: tn.OrgID, Role: org.RoleOwner,
 	}))
 
-	require.NoError(t, store.RevokeMember(tn.Ctx, tn.OrgID, tn.UserID))
+	require.NoError(t, store.RevokeMember(tn.Ctx, tn.OrgID, tn.UserID, allowAll))
 
 	_, err = store.GetMembership(context.Background(), second, tn.OrgID)
 	require.NoError(t, err)
 
 	// And now the survivor is the last owner.
-	assert.ErrorIs(t, store.RevokeMember(tn.Ctx, tn.OrgID, second), org.ErrLastOwner)
+	assert.ErrorIs(t, store.RevokeMember(tn.Ctx, tn.OrgID, second, allowAll), org.ErrLastOwner)
 }
 
 func TestOrgStore_RevokeMember_NotAMember(t *testing.T) {
@@ -124,7 +128,7 @@ func TestOrgStore_RevokeMember_NotAMember(t *testing.T) {
 	store := orgstore.New(testDB)
 	tn := newTenant(t, "Revoke Stranger")
 
-	err := store.RevokeMember(tn.Ctx, tn.OrgID, insertUser(t))
+	err := store.RevokeMember(tn.Ctx, tn.OrgID, insertUser(t), allowAll)
 	assert.ErrorIs(t, err, org.ErrNotFound)
 }
 
@@ -141,7 +145,7 @@ func TestOrgStore_AddMember_ReactivatesRevoked(t *testing.T) {
 	require.NoError(t, store.AddMember(tn.Ctx, &org.Membership{
 		UserID: accountant, OrgID: tn.OrgID, Role: org.RoleAccountant,
 	}))
-	require.NoError(t, store.RevokeMember(tn.Ctx, tn.OrgID, accountant))
+	require.NoError(t, store.RevokeMember(tn.Ctx, tn.OrgID, accountant, allowAll))
 	require.NoError(t, store.AddMember(tn.Ctx, &org.Membership{
 		UserID: accountant, OrgID: tn.OrgID, Role: org.RoleAccountant,
 	}))
@@ -210,7 +214,7 @@ func TestOrgStore_MembershipGrantAndRevokeAreAudited(t *testing.T) {
 	require.NoError(t, store.AddMember(tn.Ctx, &org.Membership{
 		UserID: accountant, OrgID: tn.OrgID, Role: org.RoleAccountant,
 	}))
-	require.NoError(t, store.RevokeMember(tn.Ctx, tn.OrgID, accountant))
+	require.NoError(t, store.RevokeMember(tn.Ctx, tn.OrgID, accountant, allowAll))
 
 	assert.Equal(t, 2, auditCount(t, tn.OrgID, audit.SubjectMembership, accountant))
 
@@ -218,4 +222,120 @@ func TestOrgStore_MembershipGrantAndRevokeAreAudited(t *testing.T) {
 	assert.Equal(t, string(audit.ActionRevoke), action)
 	assert.Equal(t, tn.UserID, actor, "the actor is the owner who revoked, not the member")
 	assert.Contains(t, string(oldValue), string(org.RoleAccountant))
+}
+
+func TestOrgStore_ListMembers(t *testing.T) {
+	t.Parallel()
+	requireDB(t)
+
+	store := orgstore.New(testDB)
+	tn := newTenant(t, "Member List")
+	viewer, gone := insertUser(t), insertUser(t)
+
+	for _, id := range []uuid.UUID{viewer, gone} {
+		require.NoError(t, store.AddMember(tn.Ctx, &org.Membership{UserID: id, OrgID: tn.OrgID, Role: org.RoleViewer}))
+	}
+
+	require.NoError(t, store.RevokeMember(tn.Ctx, tn.OrgID, gone, allowAll))
+
+	got, err := store.ListMembers(tn.Ctx, tn.OrgID)
+	require.NoError(t, err)
+	require.Len(t, got, 2, "revoked members are not listed")
+	assert.Equal(t, tn.UserID, got[0].UserID, "oldest first")
+	assert.Equal(t, org.RoleOwner, got[0].Role)
+	assert.Equal(t, viewer, got[1].UserID)
+	assert.Equal(t, org.RoleViewer, got[1].Role)
+	assert.NotEmpty(t, got[1].Email)
+}
+
+// The two new roles pass the widened CHECK constraint.
+func TestOrgStore_AcceptsEveryRole(t *testing.T) {
+	t.Parallel()
+	requireDB(t)
+
+	store := orgstore.New(testDB)
+	tn := newTenant(t, "Every Role")
+
+	for _, role := range []org.Role{org.RoleOwner, org.RoleManager, org.RoleAccountant, org.RoleViewer} {
+		require.NoError(t, store.AddMember(tn.Ctx, &org.Membership{UserID: insertUser(t), OrgID: tn.OrgID, Role: role}), role)
+	}
+
+	_, err := testDB.ExecContext(tn.Ctx,
+		`INSERT INTO memberships (user_id, org_id, role) VALUES ($1, $2, 'superuser')`, insertUser(t), tn.OrgID)
+	assert.Error(t, err, "the CHECK constraint still refuses unknown roles")
+}
+
+func TestOrgStore_ChangeRole(t *testing.T) {
+	t.Parallel()
+	requireDB(t)
+
+	store := orgstore.New(testDB)
+
+	roleOf := func(t *testing.T, tn tenant, userID uuid.UUID) org.Role {
+		t.Helper()
+
+		m, err := store.GetMembership(context.Background(), userID, tn.OrgID)
+		require.NoError(t, err)
+
+		return m.Role
+	}
+
+	t.Run("ChangesAndAudits", func(t *testing.T) {
+		tn := newTenant(t, "Role Change")
+		member := insertUser(t)
+		require.NoError(t, store.AddMember(tn.Ctx, &org.Membership{UserID: member, OrgID: tn.OrgID, Role: org.RoleViewer}))
+
+		require.NoError(t, store.ChangeRole(tn.Ctx, tn.OrgID, member, org.RoleManager, allowAll))
+		assert.Equal(t, org.RoleManager, roleOf(t, tn, member))
+
+		action, actor, oldValue, newValue := lastAudit(t, tn.OrgID, audit.SubjectMembership, member)
+		assert.Equal(t, string(audit.ActionUpdate), action)
+		assert.Equal(t, tn.UserID, actor)
+		assert.Contains(t, string(oldValue), string(org.RoleViewer))
+		assert.Contains(t, string(newValue), string(org.RoleManager))
+	})
+
+	t.Run("SameRoleIsANoOp", func(t *testing.T) {
+		tn := newTenant(t, "Role Unchanged")
+		before := auditCount(t, tn.OrgID, audit.SubjectMembership, tn.UserID)
+
+		require.NoError(t, store.ChangeRole(tn.Ctx, tn.OrgID, tn.UserID, org.RoleOwner, allowAll))
+		assert.Equal(t, before, auditCount(t, tn.OrgID, audit.SubjectMembership, tn.UserID), "nothing changed, nothing audited")
+	})
+
+	t.Run("LastOwnerCannotBeDemoted", func(t *testing.T) {
+		tn := newTenant(t, "Last Owner Demotion")
+
+		err := store.ChangeRole(tn.Ctx, tn.OrgID, tn.UserID, org.RoleManager, allowAll)
+		assert.ErrorIs(t, err, org.ErrLastOwner)
+		assert.Equal(t, org.RoleOwner, roleOf(t, tn, tn.UserID))
+
+		// Ownership moves by promoting someone first, then stepping down.
+		heir := insertUser(t)
+		require.NoError(t, store.AddMember(tn.Ctx, &org.Membership{UserID: heir, OrgID: tn.OrgID, Role: org.RoleManager}))
+		require.NoError(t, store.ChangeRole(tn.Ctx, tn.OrgID, heir, org.RoleOwner, allowAll))
+		require.NoError(t, store.ChangeRole(tn.Ctx, tn.OrgID, tn.UserID, org.RoleManager, allowAll))
+		assert.Equal(t, org.RoleManager, roleOf(t, tn, tn.UserID))
+	})
+
+	// may is asked about the role the member holds under the lock, so a
+	// manager cannot touch an owner.
+	t.Run("RefusedForTheMembersCurrentRole", func(t *testing.T) {
+		tn := newTenant(t, "Role Change Refused")
+		second := insertUser(t)
+		require.NoError(t, store.AddMember(tn.Ctx, &org.Membership{UserID: second, OrgID: tn.OrgID, Role: org.RoleOwner}))
+
+		notOwners := func(r org.Role) bool { return r != org.RoleOwner }
+
+		assert.ErrorIs(t, store.ChangeRole(tn.Ctx, tn.OrgID, second, org.RoleViewer, notOwners), org.ErrRoleForbidden)
+		assert.ErrorIs(t, store.RevokeMember(tn.Ctx, tn.OrgID, second, notOwners), org.ErrRoleForbidden)
+		assert.Equal(t, org.RoleOwner, roleOf(t, tn, second))
+	})
+
+	t.Run("NotAMember", func(t *testing.T) {
+		tn := newTenant(t, "Role Change Stranger")
+
+		err := store.ChangeRole(tn.Ctx, tn.OrgID, insertUser(t), org.RoleViewer, allowAll)
+		assert.ErrorIs(t, err, org.ErrNotFound)
+	})
 }

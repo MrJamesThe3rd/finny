@@ -24,9 +24,9 @@ func New(db *sql.DB) *Store {
 	return &Store{db: db}
 }
 
-func (s *Store) ListForUser(ctx context.Context, userID uuid.UUID) ([]*org.Organization, error) {
+func (s *Store) ListForUser(ctx context.Context, userID uuid.UUID) ([]*org.UserOrganization, error) {
 	const query = `
-		SELECT o.id, o.name, COALESCE(o.nif, ''), o.created_at
+		SELECT o.id, o.name, COALESCE(o.nif, ''), o.created_at, m.role
 		FROM organizations o
 		JOIN memberships m ON m.org_id = o.id
 		WHERE m.user_id = $1 AND m.revoked_at IS NULL
@@ -39,19 +39,57 @@ func (s *Store) ListForUser(ctx context.Context, userID uuid.UUID) ([]*org.Organ
 	}
 	defer rows.Close()
 
-	var orgs []*org.Organization
+	var orgs []*org.UserOrganization
 
 	for rows.Next() {
-		var o org.Organization
+		var (
+			o    org.UserOrganization
+			role string
+		)
 
-		if err := rows.Scan(&o.ID, &o.Name, &o.NIF, &o.CreatedAt); err != nil {
+		if err := rows.Scan(&o.ID, &o.Name, &o.NIF, &o.CreatedAt, &role); err != nil {
 			return nil, fmt.Errorf("scanning organization: %w", err)
 		}
 
+		o.Role = org.Role(role)
 		orgs = append(orgs, &o)
 	}
 
 	return orgs, rows.Err()
+}
+
+func (s *Store) ListMembers(ctx context.Context, orgID uuid.UUID) ([]*org.Member, error) {
+	const query = `
+		SELECT u.id, u.email, u.name, COALESCE(u.username, ''), m.role, m.created_at
+		FROM memberships m
+		JOIN users u ON u.id = m.user_id
+		WHERE m.org_id = $1 AND m.revoked_at IS NULL
+		ORDER BY m.created_at ASC
+	`
+
+	rows, err := s.db.QueryContext(ctx, query, orgID)
+	if err != nil {
+		return nil, fmt.Errorf("listing members: %w", err)
+	}
+	defer func() { _ = rows.Close() }() // rows.Err below reports read failures
+
+	members := []*org.Member{}
+
+	for rows.Next() {
+		var (
+			m    org.Member
+			role string
+		)
+
+		if err := rows.Scan(&m.UserID, &m.Email, &m.Name, &m.Username, &role, &m.JoinedAt); err != nil {
+			return nil, fmt.Errorf("scanning member: %w", err)
+		}
+
+		m.Role = org.Role(role)
+		members = append(members, &m)
+	}
+
+	return members, rows.Err()
 }
 
 func (s *Store) GetMembership(ctx context.Context, userID, orgID uuid.UUID) (*org.Membership, error) {
@@ -160,13 +198,17 @@ func (s *Store) AddMember(ctx context.Context, m *org.Membership) error {
 	})
 }
 
-func (s *Store) RevokeMember(ctx context.Context, orgID, userID uuid.UUID) error {
+func (s *Store) RevokeMember(ctx context.Context, orgID, userID uuid.UUID, may org.MayActOn) error {
 	actorID := auth.UserID(ctx)
 
 	return database.InTx(ctx, s.db, func(tx *sql.Tx) error {
-		role, err := lockActiveMembers(ctx, tx, orgID, userID)
+		target, err := lockActiveMembers(ctx, tx, orgID, userID, may)
 		if err != nil {
 			return err
+		}
+
+		if target.role == org.RoleOwner && target.owners <= 1 {
+			return org.ErrLastOwner
 		}
 
 		const query = `
@@ -184,16 +226,62 @@ func (s *Store) RevokeMember(ctx context.Context, orgID, userID uuid.UUID) error
 			SubjectType: audit.SubjectMembership,
 			SubjectID:   userID,
 			Action:      audit.ActionRevoke,
-			OldValue:    map[string]any{"role": role},
+			OldValue:    map[string]any{"role": target.role},
 		})
 	})
 }
 
-// lockActiveMembers locks every active membership of the organization and
-// returns the target's role. The lock is what makes the last-owner check safe:
-// as a bare check-then-act, two concurrent revokes of an org's two owners both
-// see a count of 2 and leave it ownerless.
-func lockActiveMembers(ctx context.Context, tx *sql.Tx, orgID, userID uuid.UUID) (org.Role, error) {
+func (s *Store) ChangeRole(ctx context.Context, orgID, userID uuid.UUID, role org.Role, may org.MayActOn) error {
+	actorID := auth.UserID(ctx)
+
+	return database.InTx(ctx, s.db, func(tx *sql.Tx) error {
+		target, err := lockActiveMembers(ctx, tx, orgID, userID, may)
+		if err != nil {
+			return err
+		}
+
+		if target.role == role {
+			return nil
+		}
+
+		if target.role == org.RoleOwner && target.owners <= 1 {
+			return org.ErrLastOwner
+		}
+
+		const query = `
+			UPDATE memberships SET role = $3
+			WHERE org_id = $1 AND user_id = $2 AND revoked_at IS NULL
+		`
+
+		if _, err := tx.ExecContext(ctx, query, orgID, userID, string(role)); err != nil {
+			return fmt.Errorf("changing role: %w", err)
+		}
+
+		return audit.Record(ctx, tx, audit.Entry{
+			OrgID:       orgID,
+			ActorUserID: actorID,
+			SubjectType: audit.SubjectMembership,
+			SubjectID:   userID,
+			Action:      audit.ActionUpdate,
+			OldValue:    map[string]any{"role": target.role},
+			NewValue:    map[string]any{"role": role},
+		})
+	})
+}
+
+// lockedMember is what lockActiveMembers learns: the member's role, and how
+// many active owners the organization has.
+type lockedMember struct {
+	role   org.Role
+	owners int
+}
+
+// lockActiveMembers locks every active membership of the organization, then
+// asks may about the target's role. The lock is what makes the last-owner
+// check safe: as a bare check-then-act, two concurrent revokes of an org's two
+// owners both see a count of 2 and leave it ownerless. It also means may
+// judges the role the change applies to.
+func lockActiveMembers(ctx context.Context, tx *sql.Tx, orgID, userID uuid.UUID, may org.MayActOn) (lockedMember, error) {
 	const query = `
 		SELECT user_id, role FROM memberships
 		WHERE org_id = $1 AND revoked_at IS NULL
@@ -203,14 +291,13 @@ func lockActiveMembers(ctx context.Context, tx *sql.Tx, orgID, userID uuid.UUID)
 
 	rows, err := tx.QueryContext(ctx, query, orgID)
 	if err != nil {
-		return "", fmt.Errorf("locking memberships: %w", err)
+		return lockedMember{}, fmt.Errorf("locking memberships: %w", err)
 	}
 	defer rows.Close()
 
 	var (
-		targetRole org.Role
-		found      bool
-		owners     int
+		target lockedMember
+		found  bool
 	)
 
 	for rows.Next() {
@@ -220,30 +307,30 @@ func lockActiveMembers(ctx context.Context, tx *sql.Tx, orgID, userID uuid.UUID)
 		)
 
 		if err := rows.Scan(&memberID, &roleStr); err != nil {
-			return "", fmt.Errorf("scanning membership: %w", err)
+			return lockedMember{}, fmt.Errorf("scanning membership: %w", err)
 		}
 
 		if org.Role(roleStr) == org.RoleOwner {
-			owners++
+			target.owners++
 		}
 
 		if memberID == userID {
-			targetRole = org.Role(roleStr)
+			target.role = org.Role(roleStr)
 			found = true
 		}
 	}
 
 	if err := rows.Err(); err != nil {
-		return "", fmt.Errorf("iterating memberships: %w", err)
+		return lockedMember{}, fmt.Errorf("iterating memberships: %w", err)
 	}
 
 	if !found {
-		return "", org.ErrNotFound
+		return lockedMember{}, org.ErrNotFound
 	}
 
-	if targetRole == org.RoleOwner && owners <= 1 {
-		return "", org.ErrLastOwner
+	if !may(target.role) {
+		return lockedMember{}, org.ErrRoleForbidden
 	}
 
-	return targetRole, nil
+	return target, nil
 }

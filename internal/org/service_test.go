@@ -132,10 +132,56 @@ func TestService_RevokeMember_PropagatesLastOwner(t *testing.T) {
 	repo := org.NewMockRepository(ctrl)
 
 	orgID, userID := uuid.New(), uuid.New()
-	repo.EXPECT().RevokeMember(gomock.Any(), orgID, userID).Return(org.ErrLastOwner)
+	repo.EXPECT().RevokeMember(gomock.Any(), orgID, userID, gomock.Any()).Return(org.ErrLastOwner)
 
-	err := org.NewService(repo).RevokeMember(context.Background(), orgID, userID)
+	err := org.NewService(repo).RevokeMember(context.Background(), orgID, userID, allowAll)
 	assert.ErrorIs(t, err, org.ErrLastOwner)
+}
+
+func allowAll(org.Role) bool { return true }
+
+// The new role is checked before the store is touched; the member's current
+// role is the store's to check, under its lock.
+func TestService_ChangeRole(t *testing.T) {
+	t.Parallel()
+
+	orgID, userID := uuid.New(), uuid.New()
+
+	tests := []struct {
+		name      string
+		giveRole  org.Role
+		giveMay   org.MayActOn
+		wantStore bool
+		wantErr   error
+	}{
+		{name: "Allowed", giveRole: org.RoleViewer, giveMay: allowAll, wantStore: true},
+		{name: "UnknownRole", giveRole: "superuser", giveMay: allowAll, wantErr: org.ErrInvalidRole},
+		{
+			name:     "NewRoleNotAllowed",
+			giveRole: org.RoleOwner,
+			giveMay:  func(r org.Role) bool { return r != org.RoleOwner },
+			wantErr:  org.ErrRoleForbidden,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			repo := org.NewMockRepository(gomock.NewController(t))
+			if tt.wantStore {
+				repo.EXPECT().ChangeRole(gomock.Any(), orgID, userID, tt.giveRole, gomock.Any()).Return(nil)
+			}
+
+			err := org.NewService(repo).ChangeRole(context.Background(), orgID, userID, tt.giveRole, tt.giveMay)
+			if tt.wantErr != nil {
+				assert.ErrorIs(t, err, tt.wantErr)
+				return
+			}
+
+			assert.NoError(t, err)
+		})
+	}
 }
 
 func TestService_GetMembership_PropagatesNotFound(t *testing.T) {

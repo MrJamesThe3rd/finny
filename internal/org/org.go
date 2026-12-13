@@ -10,17 +10,24 @@ import (
 )
 
 // Role is a user's role within one organization. Mirrors the CHECK constraint
-// on memberships.role.
+// on memberships.role. What each role may do is in package authz.
 type Role string
 
 const (
 	RoleOwner      Role = "owner"
+	RoleManager    Role = "manager"
 	RoleAccountant Role = "accountant"
+	RoleViewer     Role = "viewer"
 )
 
 // Valid reports whether r is a role the memberships CHECK constraint accepts.
 func (r Role) Valid() bool {
-	return r == RoleOwner || r == RoleAccountant
+	switch r {
+	case RoleOwner, RoleManager, RoleAccountant, RoleViewer:
+		return true
+	default:
+		return false
+	}
 }
 
 // Organization is one set of books. NIF is optional — a personal org has none
@@ -43,6 +50,29 @@ type Membership struct {
 	CreatedAt time.Time
 	RevokedAt *time.Time
 }
+
+// UserOrganization is an organization as one of its members sees it: with
+// the role they hold there.
+type UserOrganization struct {
+	Organization
+	Role Role
+}
+
+// Member is an active membership with the person behind it, for the members
+// list.
+type Member struct {
+	UserID   uuid.UUID
+	Email    string
+	Name     string
+	Username string
+	Role     Role
+	JoinedAt time.Time
+}
+
+// MayActOn reports whether the caller may act on a member who holds role. The
+// store calls it after locking the member's row, so it judges the role that
+// actually changes, not one read a moment earlier.
+type MayActOn func(role Role) bool
 
 // ValidateNIF checks the mod-11 check digit of a Portuguese NIF.
 // An empty nif is valid: the field is optional by design.

@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/MrJamesThe3rd/finny/internal/authz"
 	"github.com/MrJamesThe3rd/finny/internal/document"
 	finnyMiddleware "github.com/MrJamesThe3rd/finny/internal/http/middleware"
 	"github.com/MrJamesThe3rd/finny/internal/httputil"
@@ -29,18 +30,18 @@ func NewHandler(docSvc *document.Service, txSvc *transaction.Service, registry *
 }
 
 func (h *Handler) TransactionDocumentRoutes(r chi.Router) {
-	r.Post("/", h.uploadDocument)
-	r.Get("/", h.downloadDocument)
-	// Owner-only: documents are hard-deleted and the Paperless Delete is a
+	r.With(finnyMiddleware.RequirePermission(authz.Perm("documents", "upload"))).Post("/", h.uploadDocument)
+	r.With(finnyMiddleware.RequirePermission(authz.Perm("documents", "read"))).Get("/", h.downloadDocument)
+	// Managers and owners only: documents are hard-deleted and the Paperless Delete is a
 	// no-op, so the file orphans while every link to it vanishes.
-	r.With(finnyMiddleware.RequireOwner).Delete("/", h.deleteDocument)
+	r.With(finnyMiddleware.RequirePermission(authz.Perm("documents", "delete"))).Delete("/", h.deleteDocument)
 }
 
 func (h *Handler) BackendRoutes(r chi.Router) {
-	r.Get("/", h.listBackends)
+	r.With(finnyMiddleware.RequirePermission(authz.Perm("backends", "read"))).Get("/", h.listBackends)
 
 	r.Group(func(r chi.Router) {
-		r.Use(finnyMiddleware.RequireOwner)
+		r.Use(finnyMiddleware.RequirePermission(authz.Perm("backends", "manage")))
 		r.Post("/", h.createBackend)
 		r.Patch("/{id}", h.updateBackend)
 		r.Delete("/{id}", h.deleteBackend)

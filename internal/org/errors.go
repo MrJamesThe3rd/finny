@@ -21,9 +21,14 @@ var (
 	// ErrInvalidRole is returned for a role outside the memberships CHECK constraint.
 	ErrInvalidRole = errors.New("invalid role")
 
-	// ErrLastOwner is returned when revoking would leave an organization with
-	// no active owner, permanently 403ing its owner-only routes.
-	ErrLastOwner = errors.New("cannot revoke the organization's last owner")
+	// ErrLastOwner is returned when removing or demoting a member would leave
+	// an organization with no active owner, and no one able to manage owners
+	// or delete it.
+	ErrLastOwner = errors.New("an organization must keep at least one owner")
+
+	// ErrRoleForbidden is returned when the caller's role does not allow
+	// acting on a member with the target's role.
+	ErrRoleForbidden = errors.New("your role may not act on this member")
 
 	// ErrMemberExists is returned when adding a user who is already an active
 	// member. Changing an active member's role is a separate operation, so it

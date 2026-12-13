@@ -198,6 +198,8 @@ $RECYCLE.BIN/
 
 # Data files
 *.csv
+# The authorization policy is code, not data.
+!internal/authz/policy.csv
 exports/
 
 # Plans

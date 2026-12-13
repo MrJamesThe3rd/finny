@@ -117,8 +117,8 @@ func TestUpdate_UnchangedSaveKeepsManualStatus(t *testing.T) {
 }
 
 // TestUpdate_StatusInference pins down when PATCH /{id} re-infers the status:
-// only when an input to inference changes, and the owner-only gate applies only
-// to a status that actually changes.
+// only when an input to inference changes, and the status permission applies
+// only to a status that actually changes.
 func TestUpdate_StatusInference(t *testing.T) {
 	t.Parallel()
 

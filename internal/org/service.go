@@ -8,7 +8,10 @@ import (
 
 //go:generate mockgen -source=service.go -destination=repository_mock.go -package=org
 type Repository interface {
-	ListForUser(ctx context.Context, userID uuid.UUID) ([]*Organization, error)
+	// ListForUser returns the organizations the user is an active member of,
+	// each with the role they hold there.
+	ListForUser(ctx context.Context, userID uuid.UUID) ([]*UserOrganization, error)
+	ListMembers(ctx context.Context, orgID uuid.UUID) ([]*Member, error)
 	// GetMembership returns the user's active membership, or ErrNotFound if it
 	// does not exist or has been revoked.
 	GetMembership(ctx context.Context, userID, orgID uuid.UUID) (*Membership, error)
@@ -16,7 +19,10 @@ type Repository interface {
 	// transaction: an organization with no owner is unreachable.
 	CreateWithOwner(ctx context.Context, o *Organization, ownerID uuid.UUID) error
 	AddMember(ctx context.Context, m *Membership) error
-	RevokeMember(ctx context.Context, orgID, userID uuid.UUID) error
+	// RevokeMember and ChangeRole lock the organization's memberships, ask may
+	// about the member's current role, and keep at least one owner.
+	RevokeMember(ctx context.Context, orgID, userID uuid.UUID, may MayActOn) error
+	ChangeRole(ctx context.Context, orgID, userID uuid.UUID, role Role, may MayActOn) error
 }
 
 // Service is the organization and membership domain logic.
@@ -28,9 +34,15 @@ func NewService(repo Repository) *Service {
 	return &Service{repo: repo}
 }
 
-// ListForUser returns every organization the user currently has access to.
-func (s *Service) ListForUser(ctx context.Context, userID uuid.UUID) ([]*Organization, error) {
+// ListForUser returns every organization the user currently has access to,
+// with their role in each.
+func (s *Service) ListForUser(ctx context.Context, userID uuid.UUID) ([]*UserOrganization, error) {
 	return s.repo.ListForUser(ctx, userID)
+}
+
+// ListMembers returns the organization's active members, oldest first.
+func (s *Service) ListMembers(ctx context.Context, orgID uuid.UUID) ([]*Member, error) {
+	return s.repo.ListMembers(ctx, orgID)
 }
 
 // GetMembership is the authorization lookup behind the X-Org-ID header.
@@ -69,8 +81,25 @@ func (s *Service) AddMember(ctx context.Context, orgID, userID uuid.UUID, role R
 	return s.repo.AddMember(ctx, &Membership{OrgID: orgID, UserID: userID, Role: role})
 }
 
-// RevokeMember revokes a membership. Refuses to revoke an organization's last
-// active owner — the same invariant as Create, and the likelier way to lose it.
-func (s *Service) RevokeMember(ctx context.Context, orgID, userID uuid.UUID) error {
-	return s.repo.RevokeMember(ctx, orgID, userID)
+// RevokeMember revokes a membership. Returns ErrRoleForbidden when may
+// refuses the member's role, and ErrLastOwner rather than remove an
+// organization's last active owner.
+func (s *Service) RevokeMember(ctx context.Context, orgID, userID uuid.UUID, may MayActOn) error {
+	return s.repo.RevokeMember(ctx, orgID, userID, may)
+}
+
+// ChangeRole gives an active member a new role. may must allow both the
+// member's current role and the new one. Returns ErrLastOwner rather than
+// demote an organization's last active owner; ownership moves by promoting
+// someone else first.
+func (s *Service) ChangeRole(ctx context.Context, orgID, userID uuid.UUID, role Role, may MayActOn) error {
+	if !role.Valid() {
+		return ErrInvalidRole
+	}
+
+	if !may(role) {
+		return ErrRoleForbidden
+	}
+
+	return s.repo.ChangeRole(ctx, orgID, userID, role, may)
 }
