@@ -37,7 +37,8 @@ func (h *Handler) Routes(r chi.Router) {
 
 // allowStatus enforces the owner-only transitions. It is applied to BOTH
 // status-writing paths: PATCH /{id} infers a status from the no_invoice flag,
-// so gating only PATCH /{id}/status leaves the policy bypassable.
+// so gating only PATCH /{id}/status leaves the policy bypassable. PATCH /{id}
+// calls it only when the inferred status differs from the stored one.
 // Writes the error response and returns false when the caller may not proceed.
 func allowStatus(w http.ResponseWriter, r *http.Request, status transaction.Status) bool {
 	if !transaction.OwnerOnlyStatus(status) {
@@ -272,6 +273,8 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	hadDescription := tx.Description != ""
+
 	if req.Description != nil {
 		tx.Description = *req.Description
 	}
@@ -285,20 +288,12 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		tx.Date = *req.Date
 	}
 
-	// Auto-infer status from current state.
-	noInvoice := req.NoInvoice != nil && *req.NoInvoice
-	switch {
-	case noInvoice:
-		tx.Status = transaction.StatusNoInvoice
-	case tx.Description != "" && tx.DocumentID != nil:
-		tx.Status = transaction.StatusComplete
-	case tx.Description != "":
-		tx.Status = transaction.StatusPendingInvoice
-	default:
-		tx.Status = transaction.StatusDraft
-	}
+	previous := tx.Status
+	tx.Status = patchedStatus(tx, hadDescription, req.NoInvoice)
 
-	if !allowStatus(w, r, tx.Status) {
+	// Only a status that changes is a status being set: re-saving a row whose
+	// status the caller could not set themselves is not a transition.
+	if tx.Status != previous && !allowStatus(w, r, tx.Status) {
 		return
 	}
 
@@ -309,6 +304,50 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	httputil.WriteJSON(w, http.StatusOK, toResponse(tx))
+}
+
+// patchedStatus is the status PATCH /{id} leaves tx in, once the request's
+// fields have been applied to it. It re-infers only when an input to inference
+// changed, so a status set by hand through PATCH /{id}/status survives a save
+// that does not touch those inputs:
+//
+//   - no_invoice that differs from the current state (true only when the status
+//     is no_invoice) sets no_invoice, or re-infers when it was cleared. Absent
+//     or unchanged, it changes nothing, and a no_invoice row stays no_invoice.
+//   - description re-infers only when it goes from empty to non-empty or back,
+//     the only part of it inference reads.
+//
+// The document is an input too, but PATCH cannot change it: attaching and
+// detaching set the status in the store.
+func patchedStatus(tx *transaction.Transaction, hadDescription bool, noInvoice *bool) transaction.Status {
+	wasNoInvoice := tx.Status == transaction.StatusNoInvoice
+
+	switch {
+	case noInvoice != nil && *noInvoice != wasNoInvoice:
+		if *noInvoice {
+			return transaction.StatusNoInvoice
+		}
+
+		return inferStatus(tx)
+	case wasNoInvoice:
+		return tx.Status
+	case (tx.Description != "") != hadDescription:
+		return inferStatus(tx)
+	default:
+		return tx.Status
+	}
+}
+
+// inferStatus derives a status from the description and the document alone.
+func inferStatus(tx *transaction.Transaction) transaction.Status {
+	switch {
+	case tx.Description != "" && tx.DocumentID != nil:
+		return transaction.StatusComplete
+	case tx.Description != "":
+		return transaction.StatusPendingInvoice
+	default:
+		return transaction.StatusDraft
+	}
 }
 
 type updateStatusRequest struct {
