@@ -37,6 +37,19 @@ jobs:
       # Actions) makes that suite fail rather than skip if Docker is missing.
       - run: go test -race -count=1 ./...
 
+  # Reports only vulnerabilities in code finny actually calls. It runs on the
+  # latest 1.26 patch, the toolchain the Docker image builds with, not the
+  # exact go.mod minimum, so a fixed standard-library CVE stops failing as
+  # soon as Go ships the patch.
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: golang/govulncheck-action@v1
+        with:
+          go-version-input: '1.26'
+          check-latest: true
+          go-package: ./...
+
   docker:
     runs-on: ubuntu-latest
     steps:
