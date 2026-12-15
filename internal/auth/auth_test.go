@@ -1,6 +1,7 @@
 package auth_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -79,4 +80,45 @@ func TestGenerateRefreshToken_Unique(t *testing.T) {
 	assert.NotEqual(t, t1, t2)
 	assert.NotEmpty(t, t1)
 	assert.Len(t, t1, 43) // 32 bytes, base64 RawURL = 43 chars
+}
+
+func TestValidatePassword(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		give string
+		want error
+	}{
+		{name: "SevenCharacters", give: "abcdefg", want: auth.ErrPasswordTooShort},
+		{name: "EightCharacters", give: "abcdefgh"},
+		// Length counts characters, not bytes: 8 accented letters are 16 bytes.
+		{name: "EightAccentedCharacters", give: "éééééééé"},
+		{name: "SevenAccentedCharacters", give: "ééééééé", want: auth.ErrPasswordTooShort},
+		{name: "SeventyTwoBytes", give: strings.Repeat("a", 72)},
+		{name: "SeventyThreeBytes", give: strings.Repeat("a", 73), want: auth.ErrPasswordTooLong},
+		// 37 accented letters are 74 bytes: past what bcrypt checks.
+		{name: "MultibytePastTheLimit", give: strings.Repeat("é", 37), want: auth.ErrPasswordTooLong},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := auth.ValidatePassword(tt.give)
+			if tt.want == nil {
+				assert.NoError(t, err)
+				return
+			}
+
+			assert.ErrorIs(t, err, tt.want)
+		})
+	}
+}
+
+func TestValidateUsername(t *testing.T) {
+	t.Parallel()
+
+	assert.NoError(t, auth.ValidateUsername("maria.silva"))
+	assert.ErrorIs(t, auth.ValidateUsername("maria@silva"), auth.ErrInvalidUsername)
 }

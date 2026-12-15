@@ -1,7 +1,8 @@
 DATABASE_URL ?= postgres://finny:secret@localhost:5432/finny?sslmode=disable
 GOOSE        := go run github.com/pressly/goose/v3/cmd/goose@v3.28.0
+SQLC         := go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
 
-.PHONY: dev start stop logs seed run build test migrate-up migrate-down lint mock seed-user
+.PHONY: dev start stop logs seed run build test migrate-up migrate-down lint mock sqlc seed-user
 
 # First run: create .env, start Postgres + API (migrations apply on start), seed the admin.
 dev: start seed
@@ -59,3 +60,8 @@ lint:
 
 mock:
 	go generate ./...
+
+# Regenerates the sqlc stores from sqlc.yaml. The first run builds sqlc,
+# which takes a minute or two.
+sqlc:
+	$(SQLC) generate

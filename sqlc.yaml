@@ -1,0 +1,42 @@
+# sqlc generates Go from SQL for the instance audit log and invites stores,
+# a trial before deciding whether other stores move over. The schema is the
+# goose migrations, so there is one source of truth. Regenerate with
+# `make sqlc`; CI fails if the generated code is out of date.
+version: "2"
+sql:
+  - engine: postgresql
+    schema: migrations
+    queries: internal/instanceaudit/queries.sql
+    gen:
+      go:
+        package: sqlcdb
+        out: internal/instanceaudit/sqlcdb
+        sql_package: database/sql
+        emit_interface: false
+        omit_unused_structs: true
+        overrides:
+          - db_type: uuid
+            go_type: github.com/google/uuid.UUID
+          - db_type: jsonb
+            go_type: encoding/json.RawMessage
+          - db_type: jsonb
+            nullable: true
+            go_type: encoding/json.RawMessage
+  - engine: postgresql
+    schema: migrations
+    queries: internal/invite/queries.sql
+    gen:
+      go:
+        package: sqlcdb
+        out: internal/invite/sqlcdb
+        sql_package: database/sql
+        emit_interface: false
+        omit_unused_structs: true
+        overrides:
+          - db_type: uuid
+            go_type: github.com/google/uuid.UUID
+          - db_type: jsonb
+            go_type: encoding/json.RawMessage
+          - db_type: jsonb
+            nullable: true
+            go_type: encoding/json.RawMessage

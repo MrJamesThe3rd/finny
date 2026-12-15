@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
@@ -56,6 +58,24 @@ type LoginResult struct {
 // Login authenticates a user by email or username + password.
 // Returns ErrInvalidCredentials for any auth failure — never reveals which field is wrong.
 func (s *Service) Login(ctx context.Context, login, password string) (*LoginResult, error) {
+	user, err := s.Authenticate(ctx, login, password)
+	if err != nil {
+		return nil, err
+	}
+
+	return s.issueTokenPair(ctx, user)
+}
+
+// IssueTokens signs the user in: a new access and refresh token pair. For a
+// user already proven some other way, such as by accepting an invite.
+func (s *Service) IssueTokens(ctx context.Context, user *User) (*LoginResult, error) {
+	return s.issueTokenPair(ctx, user)
+}
+
+// Authenticate checks an email or username, ignoring case, and a password,
+// without signing in. Returns ErrInvalidCredentials for any mismatch, after
+// the same bcrypt work whether or not the account exists.
+func (s *Service) Authenticate(ctx context.Context, login, password string) (*User, error) {
 	user, err := s.repo.GetUserByLogin(ctx, login)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
@@ -72,7 +92,7 @@ func (s *Service) Login(ctx context.Context, login, password string) (*LoginResu
 		return nil, ErrInvalidCredentials
 	}
 
-	return s.issueTokenPair(ctx, user)
+	return user, nil
 }
 
 // Refresh validates the raw refresh token, revokes it, and issues a new token pair.
@@ -138,15 +158,60 @@ const PasswordCost = 12
 // takes as long to check as a real one and matches nothing.
 const dummyPasswordHash = "$2a$12$tD/blFQEkKIuWGCDLv1xMe0rzx2Hh3Vh3INU3CFx6P1ahTEOjSex."
 
-// CreateUser creates a new user, hashing their password with bcrypt cost 12.
-func (s *Service) CreateUser(ctx context.Context, params CreateUserParams) (*User, error) {
-	if len(params.Password) < 8 {
-		return nil, ErrPasswordTooShort
+// Password length limits. The maximum is bcrypt's: it ignores bytes past 72.
+const (
+	MinPasswordLength = 8
+	MaxPasswordBytes  = 72
+)
+
+// ValidatePassword applies the password policy: at least 8 characters and
+// at most 72 bytes. There is no breached-password list.
+func ValidatePassword(password string) error {
+	if utf8.RuneCountInString(password) < MinPasswordLength {
+		return ErrPasswordTooShort
 	}
 
-	hash, err := bcrypt.GenerateFromPassword([]byte(params.Password), PasswordCost)
+	if len(password) > MaxPasswordBytes {
+		return ErrPasswordTooLong
+	}
+
+	return nil
+}
+
+// ValidateUsername refuses a username containing '@', which login reads as
+// an email. The users table has the same CHECK.
+func ValidateUsername(username string) error {
+	if strings.Contains(username, "@") {
+		return ErrInvalidUsername
+	}
+
+	return nil
+}
+
+// HashPassword validates password against the policy and hashes it.
+func HashPassword(password string) (string, error) {
+	if err := ValidatePassword(password); err != nil {
+		return "", err
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), PasswordCost)
 	if err != nil {
-		return nil, fmt.Errorf("hash password: %w", err)
+		return "", fmt.Errorf("hash password: %w", err)
+	}
+
+	return string(hash), nil
+}
+
+// CreateUser creates a new user, hashing their password with bcrypt cost 12.
+// Returns ErrUserExists when the email or username is taken, ignoring case.
+func (s *Service) CreateUser(ctx context.Context, params CreateUserParams) (*User, error) {
+	if err := ValidateUsername(params.Username); err != nil {
+		return nil, err
+	}
+
+	hash, err := HashPassword(params.Password)
+	if err != nil {
+		return nil, err
 	}
 
 	now := time.Now()
@@ -155,13 +220,17 @@ func (s *Service) CreateUser(ctx context.Context, params CreateUserParams) (*Use
 		Email:        params.Email,
 		Username:     params.Username,
 		Name:         params.Name,
-		PasswordHash: string(hash),
+		PasswordHash: hash,
 		IsAdmin:      params.IsAdmin,
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
 
 	if err := s.repo.CreateUser(ctx, user); err != nil {
+		if errors.Is(err, ErrUserExists) {
+			return nil, err
+		}
+
 		return nil, fmt.Errorf("create user: %w", err)
 	}
 
