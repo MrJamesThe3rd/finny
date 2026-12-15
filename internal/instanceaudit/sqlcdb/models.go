@@ -3,20 +3,3 @@
 //   sqlc v1.31.1
 
 package sqlcdb
-
-import (
-	"encoding/json"
-	"time"
-
-	"github.com/google/uuid"
-)
-
-type InstanceAuditLog struct {
-	ID          uuid.UUID
-	ActorUserID uuid.UUID
-	Action      string
-	SubjectType string
-	SubjectID   uuid.UUID
-	Detail      json.RawMessage
-	At          time.Time
-}

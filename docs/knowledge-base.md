@@ -72,7 +72,9 @@ and `react-aria-components` for every dialog, menu and select. The API client
 is generated from the OpenAPI spec by Orval (`npm run gen:api` writes
 `src/api/generated.ts`); every operation goes through `apiFetch` in
 `src/api/client.ts`, which adds the session and organization header except on
-operations the spec marks `security: []`. Linting is oxlint with type-aware
+operations the spec marks `security: []`. `TestOpenAPI_MatchesTheRouter`
+(finny, `internal/http/spec_test.go`) fails when a served route is missing from
+`api/openapi.yaml` or the spec names one the router does not serve. Linting is oxlint with type-aware
 rules. Vitest + MSW: 24 test files, 142 tests passing, with `axe-core` checks on each screen and dialog. Node is pinned in
 `.nvmrc` (26); test workers run with `--no-experimental-webstorage` so Node's
 own `localStorage` does not shadow jsdom's. CI runs typecheck, lint, format
@@ -139,7 +141,7 @@ internal/http/<domain>/handler.go   chi handlers calling the service
 |---|---|
 | `org` | `Organization`, `Membership`, `Role`, NIF mod-11; the **one** org ctx accessor |
 | `audit` | `Entry` + `Record(ctx, tx, entry)`; append-only, takes a `*sql.Tx` on purpose |
-| `instanceaudit` | The instance admin's actions (create/delete user, restore org), same shape as `audit`; sqlc |
+| `instanceaudit` | The instance admin's actions (create/delete user, restore org), same shape as `audit`; `Log.List` reads it back for `GET /admin/audit`; sqlc |
 | `authz` | Casbin policy (`policy.csv`), `Can(role, perm)`, `Permissions(role)` |
 | `invite` + `invite/store` | Invites by email: create, list, cancel, look up, accept; the store is sqlc |
 | `auth` | Claims, User, RefreshToken; `UserID(ctx)` / `WithUserID(ctx, id)` |
@@ -159,6 +161,7 @@ internal/http/<domain>/handler.go   chi handlers calling the service
 /api/v1/invites                  public, rate-limited: look up and accept an invite
 /api/v1/admin/users              admin only          — outside the org gate
 /api/v1/admin/orgs               admin only: list deleted, restore
+/api/v1/admin/audit              admin only: read the instance audit log, paged and filtered
 /api/v1/orgs                     list / create       — outside the org gate
 /api/v1/orgs/current             rename (org:rename), delete (org:delete), by X-Org-ID
 /api/v1/orgs/members             members:read, then members:<role>, by X-Org-ID

@@ -7,13 +7,109 @@ package sqlcdb
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 )
 
+const count = `-- name: Count :one
+SELECT COUNT(*) FROM instance_audit_log l
+WHERE ($1::text IS NULL OR l.subject_type = $1)
+  AND ($2::uuid IS NULL OR l.subject_id = $2)
+  AND ($3::uuid IS NULL OR l.actor_user_id = $3)
+`
+
+type CountParams struct {
+	SubjectType sql.NullString
+	SubjectID   uuid.NullUUID
+	ActorUserID uuid.NullUUID
+}
+
+func (q *Queries) Count(ctx context.Context, arg CountParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, count, arg.SubjectType, arg.SubjectID, arg.ActorUserID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const list = `-- name: List :many
+SELECT l.id, l.actor_user_id, u.username AS actor_username, l.action,
+       l.subject_type, l.subject_id, COALESCE(l.detail, 'null'::jsonb)::jsonb AS detail, l.at
+FROM instance_audit_log l
+LEFT JOIN users u ON u.id = l.actor_user_id
+WHERE ($1::text IS NULL OR l.subject_type = $1)
+  AND ($2::uuid IS NULL OR l.subject_id = $2)
+  AND ($3::uuid IS NULL OR l.actor_user_id = $3)
+ORDER BY l.at DESC, l.id
+LIMIT $5 OFFSET $4
+`
+
+type ListParams struct {
+	SubjectType sql.NullString
+	SubjectID   uuid.NullUUID
+	ActorUserID uuid.NullUUID
+	RowOffset   int32
+	RowLimit    int32
+}
+
+type ListRow struct {
+	ID            uuid.UUID
+	ActorUserID   uuid.UUID
+	ActorUsername sql.NullString
+	Action        string
+	SubjectType   string
+	SubjectID     uuid.UUID
+	Detail        json.RawMessage
+	At            time.Time
+}
+
+// Newest first. A filter left null matches every row. actor_username is null
+// once the actor's account is deleted: the log keeps their id, not the user.
+// A NULL detail reads as JSON null, which json.RawMessage can scan.
+func (q *Queries) List(ctx context.Context, arg ListParams) ([]ListRow, error) {
+	rows, err := q.db.QueryContext(ctx, list,
+		arg.SubjectType,
+		arg.SubjectID,
+		arg.ActorUserID,
+		arg.RowOffset,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRow
+	for rows.Next() {
+		var i ListRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ActorUserID,
+			&i.ActorUsername,
+			&i.Action,
+			&i.SubjectType,
+			&i.SubjectID,
+			&i.Detail,
+			&i.At,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listForSubject = `-- name: ListForSubject :many
-SELECT id, actor_user_id, action, subject_type, subject_id, detail, at FROM instance_audit_log
+SELECT id, actor_user_id, action, subject_type, subject_id,
+       COALESCE(detail, 'null'::jsonb)::jsonb AS detail, at
+FROM instance_audit_log
 WHERE subject_type = $1 AND subject_id = $2
 ORDER BY at DESC, id
 `
@@ -23,15 +119,26 @@ type ListForSubjectParams struct {
 	SubjectID   uuid.UUID
 }
 
-func (q *Queries) ListForSubject(ctx context.Context, arg ListForSubjectParams) ([]InstanceAuditLog, error) {
+type ListForSubjectRow struct {
+	ID          uuid.UUID
+	ActorUserID uuid.UUID
+	Action      string
+	SubjectType string
+	SubjectID   uuid.UUID
+	Detail      json.RawMessage
+	At          time.Time
+}
+
+// detail may be NULL, which json.RawMessage cannot scan: JSON null instead.
+func (q *Queries) ListForSubject(ctx context.Context, arg ListForSubjectParams) ([]ListForSubjectRow, error) {
 	rows, err := q.db.QueryContext(ctx, listForSubject, arg.SubjectType, arg.SubjectID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []InstanceAuditLog
+	var items []ListForSubjectRow
 	for rows.Next() {
-		var i InstanceAuditLog
+		var i ListForSubjectRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.ActorUserID,

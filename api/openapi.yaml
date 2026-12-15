@@ -34,8 +34,10 @@ tags:
     description: Organizations and their memberships — the tenant boundary
   - name: Invites
     description: Inviting people into an organization, and joining through a link
+  - name: Auth
+    description: Sign in, keep a session fresh, and sign out
   - name: Admin
-    description: Instance admin only. Recorded in the instance audit log.
+    description: Instance admin only. Writes are recorded in the instance audit log.
 
 # Every operation below needs both: a bearer token for identity, and the
 # organization header for scope. Declared as security schemes rather than as a
@@ -46,6 +48,94 @@ security:
     orgHeader: []
 
 paths:
+  /auth/login:
+    post:
+      operationId: login
+      summary: Sign in
+      description: >
+        Public and rate-limited, per address and per login name. `login` is
+        the email or the username, either case. 401 `INVALID_CREDENTIALS` for
+        any wrong login or password, alike whether the account exists.
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /auth/refresh:
+    post:
+      operationId: refreshSession
+      summary: Trade a refresh token for new tokens
+      description: >
+        Public and rate-limited per address. The refresh token is rotated: the
+        one sent is revoked, so two concurrent refreshes with the same token
+        leave one of them with 401 `INVALID_TOKEN`.
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshTokenRequest'
+      responses:
+        '200':
+          description: New tokens
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /auth/logout:
+    post:
+      operationId: logout
+      summary: Sign out
+      description: >
+        Public and rate-limited per address. Revokes the refresh token. Always
+        204 for a well-formed request, so it does not tell whether the token
+        existed.
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshTokenRequest'
+      responses:
+        '204':
+          description: Signed out
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
   /transactions:
     post:
       operationId: createTransaction
@@ -952,6 +1042,146 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /admin/users:
+    get:
+      operationId: listUsers
+      summary: List every user account
+      description: Instance admin only.
+      tags: [Admin]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: All users
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/User'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: createUser
+      summary: Create a user account
+      description: >
+        Instance admin only. The account belongs to no organization until it
+        is added to one. 400 `PASSWORD_TOO_SHORT`, `PASSWORD_TOO_LONG` or
+        `USERNAME_INVALID` for the account rules, 409 `USER_EXISTS` when the
+        email or username is taken in any case.
+      tags: [Admin]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserRequest'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /admin/users/{userID}:
+    delete:
+      operationId: deleteUser
+      summary: Delete a user account
+      description: >
+        Instance admin only. 403 `FORBIDDEN` for the caller's own account. 409
+        `USER_HAS_MEMBERSHIPS` while the user belongs to any organization:
+        revoke those first.
+      tags: [Admin]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: userID
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Deleted
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /admin/audit:
+    get:
+      operationId: listInstanceAudit
+      summary: Read the instance audit log
+      description: >
+        Instance admin only. What the instance admin did, newest first: users
+        created and deleted, organizations restored. Filters combine; one left
+        out matches everything.
+      tags: [Admin]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: subject_type
+          in: query
+          schema:
+            type: string
+            enum: [user, organization]
+        - name: subject_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: actor_user_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: One page of entries
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InstanceAuditPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /admin/orgs/deleted:
     get:
       operationId: listDeletedOrgs
@@ -1054,6 +1284,15 @@ components:
       description: >
         TRANSACTIONS_NOT_FOUND: some of the ids are not transactions of this
         organization. error.ids names them. Nothing was changed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: >
+        Not signed in: INVALID_CREDENTIALS from sign-in, INVALID_TOKEN from a
+        refresh, UNAUTHORIZED from any other endpoint without a valid access
+        token.
       content:
         application/json:
           schema:
@@ -1278,6 +1517,114 @@ components:
         name:
           type: string
       required: [token, password]
+
+    LoginRequest:
+      type: object
+      properties:
+        login:
+          type: string
+          description: Email or username, either case.
+        password:
+          type: string
+          format: password
+      required: [login, password]
+
+    RefreshTokenRequest:
+      type: object
+      properties:
+        refresh_token:
+          type: string
+      required: [refresh_token]
+
+    User:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        username:
+          type: string
+        name:
+          type: string
+        is_admin:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        last_login_at:
+          type: string
+          format: date-time
+          nullable: true
+      required: [id, email, username, name, is_admin, created_at, last_login_at]
+
+    CreateUserRequest:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+        username:
+          type: string
+          description: May not contain @.
+        name:
+          type: string
+        password:
+          type: string
+          format: password
+          description: 8 characters to 72 bytes.
+        is_admin:
+          type: boolean
+          default: false
+      required: [email, username, password]
+
+    InstanceAuditEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        actor_user_id:
+          type: string
+          format: uuid
+        actor_username:
+          type: string
+          nullable: true
+          description: Null once the actor's account is deleted.
+        action:
+          type: string
+          enum: [create_user, delete_user, restore_org]
+        subject_type:
+          type: string
+          enum: [user, organization]
+        subject_id:
+          type: string
+          format: uuid
+        detail:
+          type: object
+          additionalProperties: true
+          nullable: true
+          description: >
+            What identifies the subject to a reader later, such as the user's
+            email or the organization's name. Never a secret.
+        at:
+          type: string
+          format: date-time
+      required: [id, actor_user_id, actor_username, action, subject_type, subject_id, detail, at]
+
+    InstanceAuditPage:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/InstanceAuditEntry'
+        total:
+          type: integer
+          description: How many entries match the filters, across all pages.
 
     TokenResponse:
       type: object
