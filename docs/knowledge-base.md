@@ -68,20 +68,38 @@ no invoice (taxes, social security, transfers, salary).
 ### Frontend (`finny-web/`) — React + TypeScript
 
 Vite, TanStack Query, Zustand (auth + theme), react-router v6, `openapi-fetch`
-with types generated from the OpenAPI spec. Vitest + MSW v2: 19 test files, 81
-tests passing. Node is pinned in `.nvmrc` (26); test workers run with
-`--no-experimental-webstorage` so Node's own `localStorage` does not shadow
-jsdom's. CI runs typecheck, lint, format check, tests and build.
+with types generated from the OpenAPI spec, and `react-aria-components` for
+every dialog, menu and select. Vitest + MSW v2: 24 test files, 141 tests
+passing, with `axe-core` checks on each screen and dialog. Node is pinned in
+`.nvmrc` (26); test workers run with `--no-experimental-webstorage` so Node's
+own `localStorage` does not shadow jsdom's. CI runs typecheck, lint, format
+check, tests and build.
 
-Routes: `/login`, `/transactions`, `/import`, `/export`, `/settings/backends`.
+Routes: `/login`, `/invite` (public, token in the fragment), `/transactions`,
+`/import`, `/export`, `/settings/members`, `/settings/organization`,
+`/settings/backends`.
 
-The API client sets `Authorization` and `X-Org-ID` in middleware, refreshes the
-access token ~30s before expiry (single-flight, because the server rotates
-refresh tokens on use), and clears the stored organization on a
-`403 ORG_FORBIDDEN`. The organization picker is a native `<select>` in the
-sidebar; switching calls `resetQueries()` — **not** `clear()`, which empties the
-cache without telling mounted queries to refetch and leaves the previous
-organization's rows on screen.
+The API client sets `Authorization` and `X-Org-ID` in middleware and
+refreshes the access token ~30s before expiry (single-flight, because the
+server rotates refresh tokens on use). Invite lookup and accept go through a
+second client with no middleware, so a stale session in the browser is
+neither sent nor refreshed.
+
+Permissions: `GET /orgs` carries the user's role and permission list per
+organization, and `useCan()` hides or disables controls from it; the server
+checks every request regardless. The `Permission` type lists every string the
+policy can grant, so a misspelt `can()` fails to compile — keep it in step
+with `internal/authz/policy.csv`. A `403 ROLE_FORBIDDEN` refetches the list
+(the role changed under the user).
+
+Losing access: a `403 ORG_FORBIDDEN` for the active organization (removed,
+or the organization deleted) drops it from the cached list, switches to the
+next one, resets every other cached query, and says so in a toast
+(`lib/orgAccess.ts`). A late 403 for an organization already left is ignored.
+Switching organization in the sidebar calls `resetQueries()` on everything but
+the org list — **not** `clear()`, which empties the cache without telling
+mounted queries to refetch and leaves the previous organization's rows on
+screen.
 
 ### Repository layout — important
 
