@@ -203,9 +203,16 @@ The tenant boundary is the organization. Read this before touching any store.
   locked transaction, through an `org.MayActOn` callback, so `org` never
   imports `authz`. "An organization keeps one owner" is a data rule, enforced
   in the store under the same lock, not a permission.
-  **Two paths write status**: `PATCH /transactions/{id}/status` and
-  `PATCH /transactions/{id}`, which infers status from the `no_invoice` flag.
-  Both are gated; gating only the first leaves the policy bypassable.
+  **Three paths write status**: `PATCH /transactions/{id}/status`, its bulk
+  form `PATCH /transactions/status`, and `PATCH /transactions/{id}`, which
+  infers status from the `no_invoice` flag. All three are gated; gating only
+  some leaves the policy bypassable.
+- **Bulk requests** (`PATCH /transactions/status`, `POST /transactions/delete`,
+  `ids` on `/export`) take 1–500 ids and are all or nothing: the rows are
+  locked in id order, and any id the organization lacks, which includes
+  another organization's, is `404 TRANSACTIONS_NOT_FOUND` with the missing ids
+  in `error.ids` and nothing changed. Each changed row gets its own audit
+  entry, the same as the single-row action.
 - **Audit**: every state change writes its `audit_log` row in the **same
   transaction** as the change, after a `SELECT … FOR UPDATE` where a prior value
   is needed. Creation is audited too. The upload-rollback cleanup path uses an
