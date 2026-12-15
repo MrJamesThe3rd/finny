@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/MrJamesThe3rd/finny/internal/document"
 	"github.com/MrJamesThe3rd/finny/internal/transaction"
 )
@@ -33,11 +35,25 @@ func NewService(txService *transaction.Service, docService *document.Service) *S
 }
 
 // Export downloads documents for transactions matching the filter to the output directory.
+// With filter.IDs set, a missing id is a *transaction.NotFoundError and nothing is downloaded.
 // It returns a list of items linking transactions to their downloaded files.
 func (s *Service) Export(ctx context.Context, filter transaction.ListFilter, outputDir string) ([]Item, error) {
 	transactions, err := s.transactions.List(ctx, filter)
 	if err != nil {
 		return nil, fmt.Errorf("listing transactions: %w", err)
+	}
+
+	// Checked before any document is downloaded, so a stale selection costs
+	// one query rather than a half-built archive.
+	if filter.IDs != nil {
+		found := make(map[uuid.UUID]bool, len(transactions))
+		for _, t := range transactions {
+			found[t.ID] = true
+		}
+
+		if err := transaction.CheckAllFound(filter.IDs, found); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := os.MkdirAll(outputDir, 0o755); err != nil {

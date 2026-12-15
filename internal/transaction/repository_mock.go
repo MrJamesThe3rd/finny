@@ -99,6 +99,20 @@ func (mr *MockRepositoryMockRecorder) DeleteTransaction(ctx, id any) *gomock.Cal
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteTransaction", reflect.TypeOf((*MockRepository)(nil).DeleteTransaction), ctx, id)
 }
 
+// DeleteTransactions mocks base method.
+func (m *MockRepository) DeleteTransactions(ctx context.Context, ids []uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteTransactions", ctx, ids)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// DeleteTransactions indicates an expected call of DeleteTransactions.
+func (mr *MockRepositoryMockRecorder) DeleteTransactions(ctx, ids any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteTransactions", reflect.TypeOf((*MockRepository)(nil).DeleteTransactions), ctx, ids)
+}
+
 // DetachDocument mocks base method.
 func (m *MockRepository) DetachDocument(ctx context.Context, txID uuid.UUID) error {
 	m.ctrl.T.Helper()
@@ -170,6 +184,20 @@ func (m *MockRepository) UpdateStatus(ctx context.Context, id uuid.UUID, status 
 func (mr *MockRepositoryMockRecorder) UpdateStatus(ctx, id, status any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateStatus", reflect.TypeOf((*MockRepository)(nil).UpdateStatus), ctx, id, status)
+}
+
+// UpdateStatuses mocks base method.
+func (m *MockRepository) UpdateStatuses(ctx context.Context, ids []uuid.UUID, status Status) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateStatuses", ctx, ids, status)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// UpdateStatuses indicates an expected call of UpdateStatuses.
+func (mr *MockRepositoryMockRecorder) UpdateStatuses(ctx, ids, status any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateStatuses", reflect.TypeOf((*MockRepository)(nil).UpdateStatuses), ctx, ids, status)
 }
 
 // UpdateTransaction mocks base method.

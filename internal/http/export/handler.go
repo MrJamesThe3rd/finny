@@ -2,6 +2,7 @@ package export
 
 import (
 	"archive/zip"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -31,9 +32,50 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/download", h.download)
 }
 
+// exportRequest is a date range (either end optional, both absent for the
+// whole history) or, instead, the ids of chosen transactions.
 type exportRequest struct {
-	StartDate *time.Time `json:"start_date,omitempty"`
-	EndDate   *time.Time `json:"end_date,omitempty"`
+	StartDate *time.Time  `json:"start_date,omitempty"`
+	EndDate   *time.Time  `json:"end_date,omitempty"`
+	IDs       []uuid.UUID `json:"ids,omitempty"`
+}
+
+// decodeFilter reads the request into a list filter, writing a 400 and
+// returning false when it is malformed.
+func decodeFilter(w http.ResponseWriter, r *http.Request) (transaction.ListFilter, bool) {
+	var req exportRequest
+	if err := httputil.DecodeJSON(r, &req); err != nil {
+		httputil.BadRequest(w, "Invalid request body.")
+		return transaction.ListFilter{}, false
+	}
+
+	if req.IDs == nil {
+		return transaction.ListFilter{StartDate: req.StartDate, EndDate: req.EndDate}, true
+	}
+
+	if req.StartDate != nil || req.EndDate != nil {
+		httputil.BadRequest(w, "Send either ids or a date range, not both.")
+		return transaction.ListFilter{}, false
+	}
+
+	if len(req.IDs) == 0 || len(req.IDs) > transaction.MaxBulkIDs {
+		httputil.BadRequest(w, fmt.Sprintf("Send between 1 and %d ids.", transaction.MaxBulkIDs))
+		return transaction.ListFilter{}, false
+	}
+
+	return transaction.ListFilter{IDs: transaction.UniqueIDs(req.IDs)}, true
+}
+
+// writeExportError answers a failed export: a 404 naming the missing ids, or
+// a 500 for anything else.
+func writeExportError(w http.ResponseWriter, err error, logMessage string) {
+	if notFound, ok := errors.AsType[*transaction.NotFoundError](err); ok {
+		httputil.TransactionsNotFound(w, notFound.IDs)
+		return
+	}
+
+	slog.Error(logMessage, "error", err)
+	httputil.InternalError(w)
 }
 
 type transactionResponse struct {
@@ -66,15 +108,9 @@ func toTransactionResponse(tx *transaction.Transaction) transactionResponse {
 }
 
 func (h *Handler) metadata(w http.ResponseWriter, r *http.Request) {
-	var req exportRequest
-	if err := httputil.DecodeJSON(r, &req); err != nil {
-		httputil.BadRequest(w, "Invalid request body.")
+	filter, ok := decodeFilter(w, r)
+	if !ok {
 		return
-	}
-
-	filter := transaction.ListFilter{
-		StartDate: req.StartDate,
-		EndDate:   req.EndDate,
 	}
 
 	tmpDir, err := os.MkdirTemp("", "finny-export-*")
@@ -87,8 +123,7 @@ func (h *Handler) metadata(w http.ResponseWriter, r *http.Request) {
 
 	items, err := h.svc.Export(r.Context(), filter, tmpDir)
 	if err != nil {
-		slog.Error("failed to export transactions", "error", err)
-		httputil.InternalError(w)
+		writeExportError(w, err, "failed to export transactions")
 		return
 	}
 
@@ -104,15 +139,9 @@ func (h *Handler) metadata(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
-	var req exportRequest
-	if err := httputil.DecodeJSON(r, &req); err != nil {
-		httputil.BadRequest(w, "Invalid request body.")
+	filter, ok := decodeFilter(w, r)
+	if !ok {
 		return
-	}
-
-	filter := transaction.ListFilter{
-		StartDate: req.StartDate,
-		EndDate:   req.EndDate,
 	}
 
 	tmpDir, err := os.MkdirTemp("", "finny-export-*")
@@ -125,8 +154,7 @@ func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
 
 	items, err := h.svc.Export(r.Context(), filter, tmpDir)
 	if err != nil {
-		slog.Error("failed to export transactions for download", "error", err)
-		httputil.InternalError(w)
+		writeExportError(w, err, "failed to export transactions for download")
 		return
 	}
 

@@ -3,6 +3,7 @@ package export
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -49,6 +50,12 @@ func (m *mockTxRepo) DetachDocument(_ context.Context, _ uuid.UUID) error { retu
 func (m *mockTxRepo) UpdateStatus(_ context.Context, _ uuid.UUID, _ transaction.Status) error {
 	return nil
 }
+
+func (m *mockTxRepo) UpdateStatuses(_ context.Context, _ []uuid.UUID, _ transaction.Status) error {
+	return nil
+}
+
+func (m *mockTxRepo) DeleteTransactions(_ context.Context, _ []uuid.UUID) error { return nil }
 
 func (m *mockTxRepo) BeginImport(_ context.Context, _, _ time.Time) (transaction.ImportTx, error) {
 	return nil, nil
@@ -276,5 +283,40 @@ func TestService_GenerateSummary(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("expected summary to contain %q\ngot:\n%s", want, body)
 		}
+	}
+}
+
+// Exporting chosen ids checks they all exist before downloading anything, so
+// a stale selection never leaves a half-built archive behind.
+func TestExportService_ExportByIDsChecksEveryIDFirst(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	docRepo, docID, _ := buildDocRepo()
+	downloads := 0
+	registry := document.NewRegistry()
+	registry.Register("fake", func(_ json.RawMessage) (document.Backend, error) {
+		downloads++
+		return &fakeBackend{content: "fake pdf content"}, nil
+	})
+
+	present := &transaction.Transaction{ID: uuid.New(), Amount: 1000, Description: "Kept", DocumentID: &docID}
+	missing := uuid.New()
+
+	svc := NewService(
+		transaction.NewService(&mockTxRepo{txs: []*transaction.Transaction{present}}),
+		document.NewService(docRepo, registry),
+	)
+
+	_, err := svc.Export(context.Background(), transaction.ListFilter{IDs: []uuid.UUID{present.ID, missing}}, tmpDir)
+
+	notFound, ok := errors.AsType[*transaction.NotFoundError](err)
+	if !ok {
+		t.Fatalf("want a *NotFoundError, got %v", err)
+	}
+	if len(notFound.IDs) != 1 || notFound.IDs[0] != missing {
+		t.Errorf("want missing ids [%s], got %v", missing, notFound.IDs)
+	}
+	if downloads != 0 {
+		t.Errorf("want no document downloaded, got %d", downloads)
 	}
 }

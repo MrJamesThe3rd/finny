@@ -14,6 +14,10 @@ type Repository interface {
 	GetTransaction(ctx context.Context, id uuid.UUID) (*Transaction, error)
 	UpdateTransaction(ctx context.Context, tx *Transaction) error
 	UpdateStatus(ctx context.Context, id uuid.UUID, status Status) error
+	// UpdateStatuses and DeleteTransactions change every id or none: a
+	// missing one is a *NotFoundError and nothing is written.
+	UpdateStatuses(ctx context.Context, ids []uuid.UUID, status Status) error
+	DeleteTransactions(ctx context.Context, ids []uuid.UUID) error
 
 	ListTransactions(ctx context.Context, filter ListFilter) ([]*Transaction, error)
 	SummarizeTransactions(ctx context.Context, filter ListFilter) (Summary, error)
@@ -49,6 +53,9 @@ type CreateParams struct {
 }
 
 type ListFilter struct {
+	// IDs, when set, keeps only these transactions.
+	IDs []uuid.UUID
+
 	Status    *Status
 	StartDate *time.Time
 	EndDate   *time.Time
@@ -137,6 +144,16 @@ func (s *Service) Update(ctx context.Context, tx *Transaction) error {
 
 func (s *Service) UpdateStatus(ctx context.Context, id uuid.UUID, status Status) error {
 	return s.repo.UpdateStatus(ctx, id, status)
+}
+
+// UpdateStatuses sets status on every one of ids, or on none of them.
+func (s *Service) UpdateStatuses(ctx context.Context, ids []uuid.UUID, status Status) error {
+	return s.repo.UpdateStatuses(ctx, UniqueIDs(ids), status)
+}
+
+// DeleteMany soft-deletes every one of ids, or none of them.
+func (s *Service) DeleteMany(ctx context.Context, ids []uuid.UUID) error {
+	return s.repo.DeleteTransactions(ctx, UniqueIDs(ids))
 }
 
 func (s *Service) Get(ctx context.Context, id uuid.UUID) (*Transaction, error) {

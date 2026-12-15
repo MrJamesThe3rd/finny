@@ -125,6 +125,67 @@ func lockTransaction(ctx context.Context, tx *sql.Tx, id, orgID uuid.UUID) (*tra
 	return &out, nil
 }
 
+// lockTransactions locks every one of ids in the organization, in id order so
+// two overlapping bulk requests cannot deadlock, and returns the rows it found.
+// If any id is missing it returns a *transaction.NotFoundError and the caller
+// writes nothing.
+func lockTransactions(ctx context.Context, tx *sql.Tx, ids []uuid.UUID, orgID uuid.UUID) ([]*transaction.Transaction, error) {
+	const query = `
+		SELECT id, amount, type, status, description, date, document_id
+		FROM transactions
+		WHERE id = ANY($1::uuid[]) AND org_id = $2 AND deleted_at IS NULL
+		ORDER BY id
+		FOR UPDATE
+	`
+
+	rows, err := tx.QueryContext(ctx, query, idStrings(ids), orgID)
+	if err != nil {
+		return nil, fmt.Errorf("locking transactions: %w", err)
+	}
+	defer rows.Close()
+
+	var (
+		locked []*transaction.Transaction
+		found  = make(map[uuid.UUID]bool, len(ids))
+	)
+
+	for rows.Next() {
+		var (
+			out                transaction.Transaction
+			typeStr, statusStr string
+		)
+
+		if err := rows.Scan(&out.ID, &out.Amount, &typeStr, &statusStr, &out.Description, &out.Date, &out.DocumentID); err != nil {
+			return nil, fmt.Errorf("scanning locked transaction: %w", err)
+		}
+
+		out.Type = transaction.Type(typeStr)
+		out.Status = transaction.Status(statusStr)
+		found[out.ID] = true
+		locked = append(locked, &out)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("locking transactions: %w", err)
+	}
+
+	if err := transaction.CheckAllFound(ids, found); err != nil {
+		return nil, err
+	}
+
+	return locked, nil
+}
+
+// idStrings renders ids for a $n::uuid[] parameter.
+func idStrings(ids []uuid.UUID) []string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = id.String()
+	}
+
+	return out
+}
+
 func (s *Store) CreateTransaction(ctx context.Context, tx *transaction.Transaction) error {
 	orgID, err := org.OrgID(ctx)
 	if err != nil {
@@ -248,6 +309,10 @@ func listWhere(orgID uuid.UUID, filter transaction.ListFilter) (string, []any) {
 	add := func(clause string, arg any) {
 		args = append(args, arg)
 		where += fmt.Sprintf(clause, len(args))
+	}
+
+	if filter.IDs != nil {
+		add(" AND t.id = ANY($%d::uuid[])", idStrings(filter.IDs))
 	}
 
 	if filter.Status != nil {
@@ -396,6 +461,89 @@ func (s *Store) DeleteTransaction(ctx context.Context, id uuid.UUID) error {
 			Action:      audit.ActionDelete,
 			OldValue:    auditFields(old),
 		})
+	})
+}
+
+// UpdateStatuses sets status on every one of ids, with one audit entry each,
+// the same entry UpdateStatus writes. A missing id writes nothing.
+func (s *Store) UpdateStatuses(ctx context.Context, ids []uuid.UUID, status transaction.Status) error {
+	orgID, err := org.OrgID(ctx)
+	if err != nil {
+		return err
+	}
+
+	actorID := auth.UserID(ctx)
+
+	return database.InTx(ctx, s.db, func(dbTx *sql.Tx) error {
+		locked, err := lockTransactions(ctx, dbTx, ids, orgID)
+		if err != nil {
+			return err
+		}
+
+		const query = `
+			UPDATE transactions
+			SET status = $1, updated_at = NOW()
+			WHERE id = ANY($2::uuid[]) AND org_id = $3 AND deleted_at IS NULL
+		`
+
+		if _, err := dbTx.ExecContext(ctx, query, status, idStrings(ids), orgID); err != nil {
+			return fmt.Errorf("updating statuses: %w", err)
+		}
+
+		for _, old := range locked {
+			if err := audit.Record(ctx, dbTx, audit.Entry{
+				OrgID:       orgID,
+				ActorUserID: actorID,
+				SubjectType: audit.SubjectTransaction,
+				SubjectID:   old.ID,
+				Action:      audit.ActionStatusChange,
+				OldValue:    map[string]any{"status": old.Status},
+				NewValue:    map[string]any{"status": status},
+			}); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	})
+}
+
+// DeleteTransactions soft-deletes every one of ids, with one audit entry each,
+// the same entry DeleteTransaction writes. A missing id deletes nothing.
+func (s *Store) DeleteTransactions(ctx context.Context, ids []uuid.UUID) error {
+	orgID, err := org.OrgID(ctx)
+	if err != nil {
+		return err
+	}
+
+	actorID := auth.UserID(ctx)
+
+	return database.InTx(ctx, s.db, func(dbTx *sql.Tx) error {
+		locked, err := lockTransactions(ctx, dbTx, ids, orgID)
+		if err != nil {
+			return err
+		}
+
+		const query = `UPDATE transactions SET deleted_at = NOW() WHERE id = ANY($1::uuid[]) AND org_id = $2`
+
+		if _, err := dbTx.ExecContext(ctx, query, idStrings(ids), orgID); err != nil {
+			return fmt.Errorf("deleting transactions: %w", err)
+		}
+
+		for _, old := range locked {
+			if err := audit.Record(ctx, dbTx, audit.Entry{
+				OrgID:       orgID,
+				ActorUserID: actorID,
+				SubjectType: audit.SubjectTransaction,
+				SubjectID:   old.ID,
+				Action:      audit.ActionDelete,
+				OldValue:    auditFields(old),
+			}); err != nil {
+				return err
+			}
+		}
+
+		return nil
 	})
 }
 

@@ -36,6 +36,8 @@ func (h *Handler) Routes(r chi.Router) {
 	r.With(finnyMiddleware.RequirePermission(authz.Perm("transactions", "delete"))).Delete("/{id}", h.delete)
 	// Both writes can change the status; allowStatus checks the one it moves to.
 	r.With(update).Patch("/{id}/status", h.updateStatus)
+	r.With(update).Patch("/status", h.updateStatuses)
+	r.With(finnyMiddleware.RequirePermission(authz.Perm("transactions", "delete"))).Post("/delete", h.deleteMany)
 	r.With(update).Patch("/{id}", h.update)
 }
 
@@ -371,4 +373,68 @@ func (h *Handler) updateStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// The 500 in the tags is transaction.MaxBulkIDs: validator tags need a literal.
+type bulkStatusRequest struct {
+	IDs    []uuid.UUID        `json:"ids"    validate:"required,min=1,max=500"`
+	Status transaction.Status `json:"status" validate:"required,oneof=draft pending_invoice complete no_invoice"`
+}
+
+// updateStatuses sets one status on many transactions under the same rules as
+// updateStatus: the same permission, and a missing id changes nothing.
+func (h *Handler) updateStatuses(w http.ResponseWriter, r *http.Request) {
+	var req bulkStatusRequest
+	if err := httputil.DecodeJSON(r, &req); err != nil {
+		httputil.BadRequest(w, "Invalid request body.")
+		return
+	}
+	if !httputil.Validate(w, req) {
+		return
+	}
+
+	if !allowStatus(w, r, req.Status) {
+		return
+	}
+
+	if err := h.svc.UpdateStatuses(r.Context(), req.IDs, req.Status); err != nil {
+		writeBulkError(w, err, "failed to update transaction statuses")
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type bulkDeleteRequest struct {
+	IDs []uuid.UUID `json:"ids" validate:"required,min=1,max=500"`
+}
+
+// deleteMany soft-deletes many transactions, as delete does one. POST rather
+// than DELETE because some proxies and clients drop a DELETE's body.
+func (h *Handler) deleteMany(w http.ResponseWriter, r *http.Request) {
+	var req bulkDeleteRequest
+	if err := httputil.DecodeJSON(r, &req); err != nil {
+		httputil.BadRequest(w, "Invalid request body.")
+		return
+	}
+	if !httputil.Validate(w, req) {
+		return
+	}
+
+	if err := h.svc.DeleteMany(r.Context(), req.IDs); err != nil {
+		writeBulkError(w, err, "failed to delete transactions")
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func writeBulkError(w http.ResponseWriter, err error, logMessage string) {
+	if notFound, ok := errors.AsType[*transaction.NotFoundError](err); ok {
+		httputil.TransactionsNotFound(w, notFound.IDs)
+		return
+	}
+
+	slog.Error(logMessage, "error", err)
+	httputil.InternalError(w)
 }

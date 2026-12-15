@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/go-playground/validator/v10"
+	"github.com/google/uuid"
 )
 
 var validate = validator.New()
@@ -21,6 +22,8 @@ func DecodeJSON(r *http.Request, v any) error {
 type ErrorBody struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// IDs names the resources a bulk request could not find.
+	IDs []uuid.UUID `json:"ids,omitempty"`
 }
 
 // ErrorResponse is the envelope returned for all error responses.
@@ -52,6 +55,19 @@ func BadRequest(w http.ResponseWriter, message string) {
 // NotFound writes a 404 JSON error.
 func NotFound(w http.ResponseWriter) {
 	WriteError(w, http.StatusNotFound, "NOT_FOUND", "Resource not found.")
+}
+
+// TransactionsNotFound writes the 404 for a bulk request that named
+// transactions the organization does not have. Nothing was changed.
+func TransactionsNotFound(w http.ResponseWriter, ids []uuid.UUID) {
+	message := fmt.Sprintf("%d transactions were not found.", len(ids))
+	if len(ids) == 1 {
+		message = "1 transaction was not found."
+	}
+
+	WriteJSON(w, http.StatusNotFound, ErrorResponse{
+		Error: ErrorBody{Code: "TRANSACTIONS_NOT_FOUND", Message: message, IDs: ids},
+	})
 }
 
 // InternalError writes a 500 JSON error. Always use this for unexpected errors —

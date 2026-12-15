@@ -289,8 +289,8 @@ Each step below is one PR. Steps 1 and 3 are small and are only in finny.
    - React Aria for every dialog, menu and select
    - handling `ORG_FORBIDDEN`
    - axe tests on the new screens
-7. **Bulk status changes.** This hasn't been specced yet. It will be planned
-   once step 6 is merged.
+7. **Bulk actions.** Set status, delete and export for selected rows. See
+   [`2026-12-15-bulk-actions-design.md`](2026-12-15-bulk-actions-design.md).
 
 After the sqlc trial, decide whether converting the other stores becomes its
 own project. If it does, the transaction list query goes last, since its
