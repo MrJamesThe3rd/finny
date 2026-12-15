@@ -1,3 +1,6 @@
+// Package store is the users and sessions store, written with sqlc: the
+// queries are in ../queries.sql and the code in ../sqlcdb is generated from
+// them.
 package store
 
 import (
@@ -9,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MrJamesThe3rd/finny/internal/auth"
+	"github.com/MrJamesThe3rd/finny/internal/auth/sqlcdb"
 	"github.com/MrJamesThe3rd/finny/internal/database"
 	"github.com/MrJamesThe3rd/finny/internal/instanceaudit"
 )
@@ -18,20 +22,27 @@ var _ auth.Repository = (*Store)(nil)
 // Store is the Postgres implementation of auth.Repository.
 type Store struct {
 	db *sql.DB
+	q  *sqlcdb.Queries
 }
 
 func New(db *sql.DB) *Store {
-	return &Store{db: db}
+	return &Store{db: db, q: sqlcdb.New(db)}
 }
 
 // CreateUser inserts the user and records the instance admin in ctx as the
 // one who created it.
 func (s *Store) CreateUser(ctx context.Context, user *auth.User) error {
 	return database.InTx(ctx, s.db, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO users (id, email, username, name, password_hash, is_admin, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		`, user.ID, user.Email, user.Username, user.Name, user.PasswordHash, user.IsAdmin, user.CreatedAt, user.UpdatedAt)
+		err := s.q.WithTx(tx).CreateUser(ctx, sqlcdb.CreateUserParams{
+			ID:           user.ID,
+			Email:        user.Email,
+			Username:     user.Username,
+			Name:         user.Name,
+			PasswordHash: user.PasswordHash,
+			IsAdmin:      user.IsAdmin,
+			CreatedAt:    user.CreatedAt,
+			UpdatedAt:    user.UpdatedAt,
+		})
 		if database.IsUniqueViolation(err) {
 			return auth.ErrUserExists
 		}
@@ -53,76 +64,64 @@ func (s *Store) CreateUser(ctx context.Context, user *auth.User) error {
 }
 
 func (s *Store) GetUserByID(ctx context.Context, id uuid.UUID) (*auth.User, error) {
-	var u auth.User
-	err := s.db.QueryRowContext(ctx, `
-		SELECT id, email, COALESCE(username, ''), COALESCE(name, ''), COALESCE(password_hash, ''),
-		       is_admin, created_at, updated_at, last_login_at
-		FROM users WHERE id = $1
-	`, id).Scan(&u.ID, &u.Email, &u.Username, &u.Name, &u.PasswordHash,
-		&u.IsAdmin, &u.CreatedAt, &u.UpdatedAt, &u.LastLoginAt)
+	row, err := s.q.GetUserByID(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, auth.ErrUserNotFound
 	}
+
 	if err != nil {
 		return nil, fmt.Errorf("getting user by id: %w", err)
 	}
-	return &u, nil
+
+	return toUser(sqlcdb.GetUserByLoginRow(row)), nil
 }
 
 func (s *Store) GetUserByLogin(ctx context.Context, login string) (*auth.User, error) {
-	var u auth.User
-	err := s.db.QueryRowContext(ctx, `
-		SELECT id, email, COALESCE(username, ''), COALESCE(name, ''), COALESCE(password_hash, ''),
-		       is_admin, created_at, updated_at, last_login_at
-		FROM users WHERE lower(email) = lower($1) OR lower(username) = lower($1)
-	`, login).Scan(&u.ID, &u.Email, &u.Username, &u.Name, &u.PasswordHash,
-		&u.IsAdmin, &u.CreatedAt, &u.UpdatedAt, &u.LastLoginAt)
+	row, err := s.q.GetUserByLogin(ctx, login)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, auth.ErrUserNotFound
 	}
+
 	if err != nil {
 		return nil, fmt.Errorf("getting user by login: %w", err)
 	}
-	return &u, nil
+
+	return toUser(row), nil
 }
 
-// ListUsers returns all users ordered by creation date.
-// Note: PasswordHash is intentionally not populated in list results.
+// ListUsers returns all users ordered by creation date, without their
+// password hashes.
 func (s *Store) ListUsers(ctx context.Context) ([]*auth.User, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, email, COALESCE(username, ''), COALESCE(name, ''),
-		       is_admin, created_at, updated_at, last_login_at
-		FROM users ORDER BY created_at ASC
-	`)
+	rows, err := s.q.ListUsers(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("listing users: %w", err)
 	}
-	defer rows.Close()
 
-	var users []*auth.User
-	for rows.Next() {
-		var u auth.User
-		if err := rows.Scan(&u.ID, &u.Email, &u.Username, &u.Name,
-			&u.IsAdmin, &u.CreatedAt, &u.UpdatedAt, &u.LastLoginAt); err != nil {
-			return nil, fmt.Errorf("scanning user: %w", err)
-		}
-		users = append(users, &u)
+	users := make([]*auth.User, 0, len(rows))
+	for _, r := range rows {
+		users = append(users, &auth.User{
+			ID:          r.ID,
+			Email:       r.Email,
+			Username:    r.Username,
+			Name:        r.Name,
+			IsAdmin:     r.IsAdmin,
+			CreatedAt:   r.CreatedAt,
+			UpdatedAt:   r.UpdatedAt,
+			LastLoginAt: database.TimePtr(r.LastLoginAt),
+		})
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterating users: %w", err)
-	}
+
 	return users, nil
 }
 
 func (s *Store) DeleteUser(ctx context.Context, id uuid.UUID) error {
 	return database.InTx(ctx, s.db, func(tx *sql.Tx) error {
-		// Lock the user row first. Inserting a membership takes a share lock on
-		// it for the FK check, so this serializes against a concurrent
-		// AddMember that would otherwise slip between the check below and the
-		// DELETE and surface as an opaque 500 from ON DELETE RESTRICT.
-		var email string
+		q := s.q.WithTx(tx)
 
-		err := tx.QueryRowContext(ctx, `SELECT email FROM users WHERE id = $1 FOR UPDATE`, id).Scan(&email)
+		// Lock the user row first, so a concurrent AddMember waits rather than
+		// slipping between the check below and the DELETE and surfacing as an
+		// opaque 500 from ON DELETE RESTRICT.
+		email, err := q.LockUserEmail(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return auth.ErrUserNotFound
 		}
@@ -131,11 +130,8 @@ func (s *Store) DeleteUser(ctx context.Context, id uuid.UUID) error {
 			return fmt.Errorf("locking user: %w", err)
 		}
 
-		var hasMemberships bool
-
-		if err := tx.QueryRowContext(ctx,
-			`SELECT EXISTS(SELECT 1 FROM memberships WHERE user_id = $1)`, id,
-		).Scan(&hasMemberships); err != nil {
+		hasMemberships, err := q.HasMemberships(ctx, id)
+		if err != nil {
 			return fmt.Errorf("checking memberships: %w", err)
 		}
 
@@ -145,7 +141,7 @@ func (s *Store) DeleteUser(ctx context.Context, id uuid.UUID) error {
 
 		// refresh_tokens.user_id is ON DELETE CASCADE, so the user's sessions
 		// die with the row.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, id); err != nil {
+		if err := q.DeleteUser(ctx, id); err != nil {
 			return fmt.Errorf("deleting user: %w", err)
 		}
 
@@ -160,64 +156,79 @@ func (s *Store) DeleteUser(ctx context.Context, id uuid.UUID) error {
 }
 
 func (s *Store) UpdateLastLogin(ctx context.Context, id uuid.UUID) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE users SET last_login_at = NOW() WHERE id = $1`, id)
-	if err != nil {
+	if err := s.q.UpdateLastLogin(ctx, id); err != nil {
 		return fmt.Errorf("updating last login: %w", err)
 	}
+
 	return nil
 }
 
 func (s *Store) CreateRefreshToken(ctx context.Context, token *auth.RefreshToken) error {
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, created_at)
-		VALUES ($1, $2, $3, $4, $5)
-	`, token.ID, token.UserID, token.TokenHash, token.ExpiresAt, token.CreatedAt)
+	err := s.q.CreateRefreshToken(ctx, sqlcdb.CreateRefreshTokenParams{
+		ID:        token.ID,
+		UserID:    token.UserID,
+		TokenHash: token.TokenHash,
+		ExpiresAt: token.ExpiresAt,
+		CreatedAt: token.CreatedAt,
+	})
 	if err != nil {
 		return fmt.Errorf("creating refresh token: %w", err)
 	}
+
 	return nil
 }
 
 func (s *Store) GetRefreshToken(ctx context.Context, tokenHash string) (*auth.RefreshToken, error) {
-	var t auth.RefreshToken
-	err := s.db.QueryRowContext(ctx, `
-		SELECT id, user_id, token_hash, expires_at, revoked_at, created_at
-		FROM refresh_tokens WHERE token_hash = $1
-	`, tokenHash).Scan(&t.ID, &t.UserID, &t.TokenHash, &t.ExpiresAt, &t.RevokedAt, &t.CreatedAt)
+	row, err := s.q.GetRefreshToken(ctx, tokenHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, auth.ErrTokenNotFound
 	}
+
 	if err != nil {
 		return nil, fmt.Errorf("getting refresh token: %w", err)
 	}
-	return &t, nil
+
+	return &auth.RefreshToken{
+		ID:        row.ID,
+		UserID:    row.UserID,
+		TokenHash: row.TokenHash,
+		ExpiresAt: row.ExpiresAt,
+		RevokedAt: database.TimePtr(row.RevokedAt),
+		CreatedAt: row.CreatedAt,
+	}, nil
 }
 
 func (s *Store) RevokeRefreshToken(ctx context.Context, tokenHash string) error {
-	result, err := s.db.ExecContext(ctx, `
-		UPDATE refresh_tokens SET revoked_at = NOW()
-		WHERE token_hash = $1 AND revoked_at IS NULL
-	`, tokenHash)
+	n, err := s.q.RevokeRefreshToken(ctx, tokenHash)
 	if err != nil {
 		return fmt.Errorf("revoking refresh token: %w", err)
 	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("checking rows affected: %w", err)
-	}
+
 	if n == 0 {
 		return auth.ErrTokenNotFound
 	}
+
 	return nil
 }
 
 func (s *Store) RevokeAllRefreshTokens(ctx context.Context, userID uuid.UUID) error {
-	_, err := s.db.ExecContext(ctx, `
-		UPDATE refresh_tokens SET revoked_at = NOW()
-		WHERE user_id = $1 AND revoked_at IS NULL
-	`, userID)
-	if err != nil {
+	if err := s.q.RevokeAllRefreshTokens(ctx, userID); err != nil {
 		return fmt.Errorf("revoking all refresh tokens: %w", err)
 	}
+
 	return nil
+}
+
+func toUser(r sqlcdb.GetUserByLoginRow) *auth.User {
+	return &auth.User{
+		ID:           r.ID,
+		Email:        r.Email,
+		Username:     r.Username,
+		Name:         r.Name,
+		PasswordHash: r.PasswordHash,
+		IsAdmin:      r.IsAdmin,
+		CreatedAt:    r.CreatedAt,
+		UpdatedAt:    r.UpdatedAt,
+		LastLoginAt:  database.TimePtr(r.LastLoginAt),
+	}
 }

@@ -1,3 +1,6 @@
+// Package store is the description mappings store, written with sqlc: the
+// queries are in ../queries.sql and the code in ../sqlcdb is generated from
+// them.
 package store
 
 import (
@@ -7,17 +10,18 @@ import (
 	"fmt"
 
 	"github.com/MrJamesThe3rd/finny/internal/matching"
+	"github.com/MrJamesThe3rd/finny/internal/matching/sqlcdb"
 	"github.com/MrJamesThe3rd/finny/internal/org"
 )
 
 var _ matching.Repository = (*Store)(nil)
 
 type Store struct {
-	db *sql.DB
+	q *sqlcdb.Queries
 }
 
 func New(db *sql.DB) *Store {
-	return &Store{db: db}
+	return &Store{q: sqlcdb.New(db)}
 }
 
 func (s *Store) FindMatch(ctx context.Context, rawDescription string) (string, error) {
@@ -26,17 +30,7 @@ func (s *Store) FindMatch(ctx context.Context, rawDescription string) (string, e
 		return "", err
 	}
 
-	const query = `
-		SELECT preferred_description
-		FROM description_mappings
-		WHERE org_id = $1 AND $2 ILIKE '%' || raw_pattern || '%'
-		ORDER BY LENGTH(raw_pattern) DESC, created_at DESC
-		LIMIT 1
-	`
-
-	var preferred string
-
-	err = s.db.QueryRowContext(ctx, query, orgID, rawDescription).Scan(&preferred)
+	preferred, err := s.q.FindMatch(ctx, sqlcdb.FindMatchParams{OrgID: orgID, RawDescription: rawDescription})
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -54,13 +48,12 @@ func (s *Store) CreateMapping(ctx context.Context, rawPattern, preferredDescript
 		return err
 	}
 
-	const query = `
-		INSERT INTO description_mappings (raw_pattern, preferred_description, org_id, created_at)
-		VALUES ($1, $2, $3, NOW())
-		ON CONFLICT (org_id, raw_pattern) DO UPDATE SET preferred_description = EXCLUDED.preferred_description
-	`
-
-	if _, err := s.db.ExecContext(ctx, query, rawPattern, preferredDescription, orgID); err != nil {
+	err = s.q.UpsertMapping(ctx, sqlcdb.UpsertMappingParams{
+		RawPattern:           rawPattern,
+		PreferredDescription: preferredDescription,
+		OrgID:                orgID,
+	})
+	if err != nil {
 		return fmt.Errorf("creating mapping: %w", err)
 	}
 

@@ -1,3 +1,6 @@
+// Package store is the documents and backends store, written with sqlc: the
+// queries are in ../queries.sql and the code in ../sqlcdb is generated from
+// them.
 package store
 
 import (
@@ -13,6 +16,7 @@ import (
 	"github.com/MrJamesThe3rd/finny/internal/auth"
 	"github.com/MrJamesThe3rd/finny/internal/database"
 	"github.com/MrJamesThe3rd/finny/internal/document"
+	"github.com/MrJamesThe3rd/finny/internal/document/sqlcdb"
 	"github.com/MrJamesThe3rd/finny/internal/org"
 )
 
@@ -20,10 +24,11 @@ var _ document.Repository = (*Store)(nil)
 
 type Store struct {
 	db *sql.DB
+	q  *sqlcdb.Queries
 }
 
 func New(db *sql.DB) *Store {
-	return &Store{db: db}
+	return &Store{db: db, q: sqlcdb.New(db)}
 }
 
 // auditBackend is the snapshot of a backend written to audit_log. It never
@@ -40,55 +45,41 @@ func auditBackend(cfg *document.BackendConfig) map[string]any {
 // Backend operations
 
 func (s *Store) ListBackends(ctx context.Context) ([]document.BackendConfig, error) {
-	const query = `
-		SELECT id, type, name, config, enabled, created_at
-		FROM document_backends
-		WHERE org_id = $1
-		ORDER BY created_at ASC
-	`
-
-	return s.queryBackends(ctx, query)
-}
-
-func (s *Store) ListEnabledBackends(ctx context.Context) ([]document.BackendConfig, error) {
-	const query = `
-		SELECT id, type, name, config, enabled, created_at
-		FROM document_backends
-		WHERE org_id = $1 AND enabled
-		ORDER BY created_at ASC
-	`
-
-	return s.queryBackends(ctx, query)
-}
-
-func (s *Store) queryBackends(ctx context.Context, query string) ([]document.BackendConfig, error) {
 	orgID, err := org.OrgID(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	rows, err := s.db.QueryContext(ctx, query, orgID)
+	rows, err := s.q.ListBackends(ctx, orgID)
 	if err != nil {
 		return nil, fmt.Errorf("listing backends: %w", err)
 	}
-	defer rows.Close()
 
 	var backends []document.BackendConfig
-
-	for rows.Next() {
-		var b document.BackendConfig
-
-		var rawConfig []byte
-
-		if err := rows.Scan(&b.ID, &b.Type, &b.Name, &rawConfig, &b.Enabled, &b.CreatedAt); err != nil {
-			return nil, fmt.Errorf("scanning backend: %w", err)
-		}
-
-		b.Config = json.RawMessage(rawConfig)
-		backends = append(backends, b)
+	for _, r := range rows {
+		backends = append(backends, document.BackendConfig(r))
 	}
 
-	return backends, rows.Err()
+	return backends, nil
+}
+
+func (s *Store) ListEnabledBackends(ctx context.Context) ([]document.BackendConfig, error) {
+	orgID, err := org.OrgID(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	rows, err := s.q.ListEnabledBackends(ctx, orgID)
+	if err != nil {
+		return nil, fmt.Errorf("listing backends: %w", err)
+	}
+
+	var backends []document.BackendConfig
+	for _, r := range rows {
+		backends = append(backends, document.BackendConfig(r))
+	}
+
+	return backends, nil
 }
 
 func (s *Store) GetBackend(ctx context.Context, id uuid.UUID) (*document.BackendConfig, error) {
@@ -97,19 +88,7 @@ func (s *Store) GetBackend(ctx context.Context, id uuid.UUID) (*document.Backend
 		return nil, err
 	}
 
-	const query = `
-		SELECT id, type, name, config, enabled, created_at
-		FROM document_backends
-		WHERE id = $1 AND org_id = $2
-	`
-
-	var b document.BackendConfig
-
-	var rawConfig []byte
-
-	err = s.db.QueryRowContext(ctx, query, id, orgID).Scan(
-		&b.ID, &b.Type, &b.Name, &rawConfig, &b.Enabled, &b.CreatedAt,
-	)
+	row, err := s.q.GetBackend(ctx, sqlcdb.GetBackendParams{ID: id, OrgID: orgID})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, document.ErrBackendNotFound
 	}
@@ -118,7 +97,7 @@ func (s *Store) GetBackend(ctx context.Context, id uuid.UUID) (*document.Backend
 		return nil, fmt.Errorf("getting backend: %w", err)
 	}
 
-	b.Config = json.RawMessage(rawConfig)
+	b := document.BackendConfig(row)
 
 	return &b, nil
 }
@@ -132,16 +111,18 @@ func (s *Store) CreateBackend(ctx context.Context, cfg *document.BackendConfig) 
 	actorID := auth.UserID(ctx)
 
 	return database.InTx(ctx, s.db, func(tx *sql.Tx) error {
-		const query = `
-			INSERT INTO document_backends (org_id, type, name, config, enabled)
-			VALUES ($1, $2, $3, $4, $5)
-			RETURNING id, created_at
-		`
-
-		if err := tx.QueryRowContext(ctx, query, orgID, cfg.Type, cfg.Name, []byte(cfg.Config), cfg.Enabled).
-			Scan(&cfg.ID, &cfg.CreatedAt); err != nil {
+		row, err := s.q.WithTx(tx).CreateBackend(ctx, sqlcdb.CreateBackendParams{
+			OrgID:   orgID,
+			Type:    cfg.Type,
+			Name:    cfg.Name,
+			Config:  cfg.Config,
+			Enabled: cfg.Enabled,
+		})
+		if err != nil {
 			return fmt.Errorf("creating backend: %w", err)
 		}
+
+		cfg.ID, cfg.CreatedAt = row.ID, row.CreatedAt
 
 		return audit.Record(ctx, tx, audit.Entry{
 			OrgID:       orgID,
@@ -163,34 +144,24 @@ func (s *Store) UpdateBackend(ctx context.Context, id uuid.UUID, name *string, c
 	actorID := auth.UserID(ctx)
 
 	return database.InTx(ctx, s.db, func(tx *sql.Tx) error {
-		old, err := lockBackend(ctx, tx, id, orgID)
+		q := s.q.WithTx(tx)
+
+		old, err := lockBackend(ctx, q, id, orgID)
 		if err != nil {
 			return err
 		}
 
-		// config is replaced wholesale. Merging a partial patch is the service's
-		// job: jsonb || only merges at the top level, happily concatenates a
-		// non-object into an array, and cannot tell "set this key to null" from
-		// "leave it alone" — all three of which are reachable from a PATCH body.
-		const query = `
-			UPDATE document_backends
-			SET
-				name    = COALESCE($1, name),
-				config  = COALESCE($2, config),
-				enabled = COALESCE($3, enabled)
-			WHERE id = $4 AND org_id = $5
-		`
-
-		var nameArg any = name
-
-		var configArg any = []byte(config)
-		if config == nil {
-			configArg = nil
+		params := sqlcdb.UpdateBackendParams{
+			Name:   database.NullString(name),
+			Config: config, // nil leaves config as it is
+			ID:     id,
+			OrgID:  orgID,
+		}
+		if enabled != nil {
+			params.Enabled = sql.NullBool{Bool: *enabled, Valid: true}
 		}
 
-		var enabledArg any = enabled
-
-		if _, err := tx.ExecContext(ctx, query, nameArg, configArg, enabledArg, id, orgID); err != nil {
+		if err := q.UpdateBackend(ctx, params); err != nil {
 			return fmt.Errorf("updating backend: %w", err)
 		}
 
@@ -227,14 +198,14 @@ func (s *Store) DeleteBackend(ctx context.Context, id uuid.UUID) error {
 	actorID := auth.UserID(ctx)
 
 	return database.InTx(ctx, s.db, func(tx *sql.Tx) error {
-		old, err := lockBackend(ctx, tx, id, orgID)
+		q := s.q.WithTx(tx)
+
+		old, err := lockBackend(ctx, q, id, orgID)
 		if err != nil {
 			return err
 		}
 
-		const query = `DELETE FROM document_backends WHERE id = $1 AND org_id = $2`
-
-		if _, err := tx.ExecContext(ctx, query, id, orgID); err != nil {
+		if err := q.DeleteBackend(ctx, sqlcdb.DeleteBackendParams{ID: id, OrgID: orgID}); err != nil {
 			return fmt.Errorf("deleting backend: %w", err)
 		}
 
@@ -251,17 +222,8 @@ func (s *Store) DeleteBackend(ctx context.Context, id uuid.UUID) error {
 
 // lockBackend reads a backend FOR UPDATE, giving both the org check and the
 // prior value for audit_log.old_value.
-func lockBackend(ctx context.Context, tx *sql.Tx, id, orgID uuid.UUID) (*document.BackendConfig, error) {
-	const query = `
-		SELECT id, type, name, enabled
-		FROM document_backends
-		WHERE id = $1 AND org_id = $2
-		FOR UPDATE
-	`
-
-	var b document.BackendConfig
-
-	err := tx.QueryRowContext(ctx, query, id, orgID).Scan(&b.ID, &b.Type, &b.Name, &b.Enabled)
+func lockBackend(ctx context.Context, q *sqlcdb.Queries, id, orgID uuid.UUID) (*document.BackendConfig, error) {
+	row, err := q.LockBackend(ctx, sqlcdb.LockBackendParams{ID: id, OrgID: orgID})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, document.ErrBackendNotFound
 	}
@@ -270,7 +232,7 @@ func lockBackend(ctx context.Context, tx *sql.Tx, id, orgID uuid.UUID) (*documen
 		return nil, fmt.Errorf("locking backend: %w", err)
 	}
 
-	return &b, nil
+	return &document.BackendConfig{ID: row.ID, Type: row.Type, Name: row.Name, Enabled: row.Enabled}, nil
 }
 
 func (s *Store) BackendHasDocuments(ctx context.Context, backendID uuid.UUID) (bool, error) {
@@ -279,16 +241,8 @@ func (s *Store) BackendHasDocuments(ctx context.Context, backendID uuid.UUID) (b
 		return false, err
 	}
 
-	const query = `
-		SELECT EXISTS(
-			SELECT 1 FROM document_locations l
-			JOIN document_backends b ON b.id = l.backend_id
-			WHERE l.backend_id = $1 AND b.org_id = $2
-		)
-	`
-
-	var exists bool
-	if err := s.db.QueryRowContext(ctx, query, backendID, orgID).Scan(&exists); err != nil {
+	exists, err := s.q.BackendHasDocuments(ctx, sqlcdb.BackendHasDocumentsParams{BackendID: backendID, OrgID: orgID})
+	if err != nil {
 		return false, fmt.Errorf("checking backend documents: %w", err)
 	}
 
@@ -306,16 +260,14 @@ func (s *Store) CreateDocument(ctx context.Context, doc *document.Document) erro
 	actorID := auth.UserID(ctx)
 
 	return database.InTx(ctx, s.db, func(tx *sql.Tx) error {
-		const query = `
-			INSERT INTO documents (org_id, filename, mime_type)
-			VALUES ($1, $2, $3)
-			RETURNING id, created_at
-		`
-
-		if err := tx.QueryRowContext(ctx, query, orgID, doc.Filename, doc.MIMEType).
-			Scan(&doc.ID, &doc.CreatedAt); err != nil {
+		row, err := s.q.WithTx(tx).CreateDocument(ctx, sqlcdb.CreateDocumentParams{
+			OrgID: orgID, Filename: doc.Filename, MimeType: doc.MIMEType,
+		})
+		if err != nil {
 			return fmt.Errorf("creating document: %w", err)
 		}
+
+		doc.ID, doc.CreatedAt = row.ID, row.CreatedAt
 
 		return audit.Record(ctx, tx, audit.Entry{
 			OrgID:       orgID,
@@ -334,16 +286,7 @@ func (s *Store) GetDocument(ctx context.Context, id uuid.UUID) (*document.Docume
 		return nil, err
 	}
 
-	const query = `
-		SELECT id, filename, mime_type, created_at
-		FROM documents
-		WHERE id = $1 AND org_id = $2
-	`
-
-	var doc document.Document
-
-	err = s.db.QueryRowContext(ctx, query, id, orgID).
-		Scan(&doc.ID, &doc.Filename, &doc.MIMEType, &doc.CreatedAt)
+	row, err := s.q.GetDocument(ctx, sqlcdb.GetDocumentParams{ID: id, OrgID: orgID})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, document.ErrDocumentNotFound
 	}
@@ -352,7 +295,7 @@ func (s *Store) GetDocument(ctx context.Context, id uuid.UUID) (*document.Docume
 		return nil, fmt.Errorf("getting document: %w", err)
 	}
 
-	return &doc, nil
+	return &document.Document{ID: row.ID, Filename: row.Filename, MIMEType: row.MimeType, CreatedAt: row.CreatedAt}, nil
 }
 
 func (s *Store) DeleteDocument(ctx context.Context, id uuid.UUID) error {
@@ -364,15 +307,9 @@ func (s *Store) DeleteDocument(ctx context.Context, id uuid.UUID) error {
 	actorID := auth.UserID(ctx)
 
 	return database.InTx(ctx, s.db, func(tx *sql.Tx) error {
-		const lockQuery = `
-			SELECT filename, mime_type FROM documents
-			WHERE id = $1 AND org_id = $2
-			FOR UPDATE
-		`
+		q := s.q.WithTx(tx)
 
-		var filename, mimeType string
-
-		err := tx.QueryRowContext(ctx, lockQuery, id, orgID).Scan(&filename, &mimeType)
+		old, err := q.LockDocument(ctx, sqlcdb.LockDocumentParams{ID: id, OrgID: orgID})
 		if errors.Is(err, sql.ErrNoRows) {
 			return document.ErrDocumentNotFound
 		}
@@ -381,9 +318,7 @@ func (s *Store) DeleteDocument(ctx context.Context, id uuid.UUID) error {
 			return fmt.Errorf("locking document: %w", err)
 		}
 
-		const query = `DELETE FROM documents WHERE id = $1 AND org_id = $2`
-
-		if _, err := tx.ExecContext(ctx, query, id, orgID); err != nil {
+		if err := q.DeleteDocument(ctx, sqlcdb.DeleteDocumentParams{ID: id, OrgID: orgID}); err != nil {
 			return fmt.Errorf("deleting document: %w", err)
 		}
 
@@ -393,7 +328,7 @@ func (s *Store) DeleteDocument(ctx context.Context, id uuid.UUID) error {
 			SubjectType: audit.SubjectDocument,
 			SubjectID:   id,
 			Action:      audit.ActionDelete,
-			OldValue:    map[string]any{"filename": filename, "mime_type": mimeType},
+			OldValue:    map[string]any{"filename": old.Filename, "mime_type": old.MimeType},
 		})
 	})
 }
@@ -404,9 +339,7 @@ func (s *Store) PurgeDocument(ctx context.Context, id uuid.UUID) error {
 		return err
 	}
 
-	const query = `DELETE FROM documents WHERE id = $1 AND org_id = $2`
-
-	if _, err := s.db.ExecContext(ctx, query, id, orgID); err != nil {
+	if err := s.q.DeleteDocument(ctx, sqlcdb.DeleteDocumentParams{ID: id, OrgID: orgID}); err != nil {
 		return fmt.Errorf("purging document: %w", err)
 	}
 
@@ -421,17 +354,9 @@ func (s *Store) AddLocation(ctx context.Context, loc *document.Location) error {
 		return err
 	}
 
-	// document_locations carries no org_id of its own: a second copy of the
-	// owner could drift from documents.org_id with nothing enforcing agreement.
-	// The scope is reached through documents, so it cannot disagree.
-	const query = `
-		INSERT INTO document_locations (document_id, backend_id, key)
-		SELECT $1, $2, $3
-		WHERE EXISTS (SELECT 1 FROM documents d WHERE d.id = $1 AND d.org_id = $4)
-		RETURNING id
-	`
-
-	err = s.db.QueryRowContext(ctx, query, loc.DocumentID, loc.BackendID, loc.Key, orgID).Scan(&loc.ID)
+	id, err := s.q.AddLocation(ctx, sqlcdb.AddLocationParams{
+		DocumentID: loc.DocumentID, BackendID: loc.BackendID, Key: loc.Key, OrgID: orgID,
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return document.ErrDocumentNotFound
 	}
@@ -439,6 +364,8 @@ func (s *Store) AddLocation(ctx context.Context, loc *document.Location) error {
 	if err != nil {
 		return fmt.Errorf("adding location: %w", err)
 	}
+
+	loc.ID = id
 
 	return nil
 }
@@ -449,31 +376,15 @@ func (s *Store) ListLocations(ctx context.Context, documentID uuid.UUID) ([]docu
 		return nil, err
 	}
 
-	const query = `
-		SELECT l.id, l.document_id, l.backend_id, l.key
-		FROM document_locations l
-		WHERE l.document_id = $1
-		  AND EXISTS (SELECT 1 FROM documents d WHERE d.id = l.document_id AND d.org_id = $2)
-		ORDER BY l.created_at ASC
-	`
-
-	rows, err := s.db.QueryContext(ctx, query, documentID, orgID)
+	rows, err := s.q.ListLocations(ctx, sqlcdb.ListLocationsParams{DocumentID: documentID, OrgID: orgID})
 	if err != nil {
 		return nil, fmt.Errorf("listing locations: %w", err)
 	}
-	defer rows.Close()
 
 	var locs []document.Location
-
-	for rows.Next() {
-		var loc document.Location
-
-		if err := rows.Scan(&loc.ID, &loc.DocumentID, &loc.BackendID, &loc.Key); err != nil {
-			return nil, fmt.Errorf("scanning location: %w", err)
-		}
-
-		locs = append(locs, loc)
+	for _, r := range rows {
+		locs = append(locs, document.Location(r))
 	}
 
-	return locs, rows.Err()
+	return locs, nil
 }
