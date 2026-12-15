@@ -8,9 +8,10 @@ info:
     Limits that apply to every operation: request bodies are capped at 1 MiB,
     10 MiB under /import, and 50 MiB for multipart document uploads. A body
     that declares a larger Content-Length gets 413 `BODY_TOO_LARGE`. The
-    unauthenticated /auth endpoints are rate-limited per client address, and
-    login also per login name; over the limit they answer 429 `RATE_LIMITED`
-    with a Retry-After header.
+    unauthenticated /auth and /invites endpoints are rate-limited per client
+    address, and every endpoint that checks a password also per login name,
+    counted together; over the limit they answer 429 `RATE_LIMITED` with a
+    Retry-After header.
   version: 1.0.0
 servers:
   - url: http://localhost:8080/api/v1
@@ -31,6 +32,10 @@ tags:
     description: Manage document storage backends (Paperless, local filesystem)
   - name: Organizations
     description: Organizations and their memberships — the tenant boundary
+  - name: Invites
+    description: Inviting people into an organization, and joining through a link
+  - name: Admin
+    description: Instance admin only. Recorded in the instance audit log.
 
 # Every operation below needs both: a bearer token for identity, and the
 # organization header for scope. Declared as security schemes rather than as a
@@ -694,6 +699,249 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /orgs/current:
+    patch:
+      operationId: updateCurrentOrg
+      summary: Rename the active organization or change its NIF
+      description: >
+        Needs `org:rename` (owners and managers). Omitted fields are left as
+        they are; an empty `nif` clears it. Returns the organization as saved.
+      tags: [Organizations]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateOrgRequest'
+      responses:
+        '200':
+          description: Organization updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      operationId: deleteCurrentOrg
+      summary: Delete the active organization
+      description: >
+        Needs `org:delete` (owners only). A soft delete: the organization
+        disappears from `GET /orgs`, and every request addressed to it answers
+        403 `ORG_FORBIDDEN`. Nothing is purged, since books must be kept for
+        years, and only the instance admin can restore it.
+      tags: [Organizations]
+      responses:
+        '204':
+          description: Organization deleted
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /orgs/invites:
+    get:
+      operationId: listOrgInvites
+      summary: List the active organization's usable invites
+      description: >
+        Needs `invites:read` (owners and managers). Pending, unexpired invites,
+        newest first. Tokens are never returned again.
+      tags: [Invites]
+      responses:
+        '200':
+          description: Invites
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Invite'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: createOrgInvite
+      summary: Invite someone into the active organization
+      description: >
+        Needs `members:<role>:manage` for the role offered. Inviting an email
+        that already has a pending invite replaces it, and the old link stops
+        working. An email that is already an active member gets 409
+        `MEMBER_EXISTS`. The response carries the token once, and `path`, the
+        web app's link for it (`/invite#<token>`): the token sits in the URL
+        fragment so it never reaches a server log. The invite works once and
+        expires after 7 days.
+      tags: [Invites]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateInviteRequest'
+      responses:
+        '201':
+          description: Invite created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedInvite'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /orgs/invites/{inviteID}:
+    delete:
+      operationId: cancelOrgInvite
+      summary: Cancel a pending invite
+      description: Needs `members:<role>:manage` for the invite's role. Its link stops working.
+      tags: [Invites]
+      parameters:
+        - name: inviteID
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Invite cancelled
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /invites/lookup:
+    post:
+      operationId: lookupInvite
+      summary: See what an invite link offers
+      description: >
+        Public and rate-limited. The token goes in the body, never the URL.
+        `account_exists` tells the page whether to ask the person to sign in
+        or to create an account. Any unusable invite answers 400
+        `INVITE_INVALID`, whatever the reason.
+      tags: [Invites]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InviteLookupRequest'
+      responses:
+        '200':
+          description: The invite
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitePreview'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /invites/accept:
+    post:
+      operationId: acceptInvite
+      summary: Join an organization through an invite, and sign in
+      description: >
+        Public and rate-limited, per address and per login name. With `login`,
+        an existing account signs in to accept, and its email must be the
+        invite's. Without it, a new account is created with the invite's email
+        and the given `username`. Succeeds with the same tokens as login.
+
+        Every problem with the invite or the credentials answers 400
+        `INVITE_INVALID`. The new account's own rules answer as themselves, so
+        the person can fix them: `PASSWORD_TOO_SHORT`, `PASSWORD_TOO_LONG`,
+        `USERNAME_INVALID` (400) and `USERNAME_TAKEN` (409).
+      tags: [Invites]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AcceptInviteRequest'
+      responses:
+        '200':
+          description: Joined and signed in
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /admin/orgs/deleted:
+    get:
+      operationId: listDeletedOrgs
+      summary: List deleted organizations
+      description: Instance admin only. Most recently deleted first.
+      tags: [Admin]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Deleted organizations
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DeletedOrganization'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /admin/orgs/{orgID}/restore:
+    post:
+      operationId: restoreOrg
+      summary: Restore a deleted organization
+      description: >
+        Instance admin only. Its members get their access back as it was.
+        Recorded in the instance audit log and the organization's own audit
+        log. 409 `ORG_NOT_DELETED` for an organization that is not deleted.
+      tags: [Admin]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgID
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Organization restored
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -752,6 +1000,16 @@ components:
         the organization — identical whether it is absent or simply not theirs.
         ROLE_FORBIDDEN when the caller's role does not grant the permission
         the action needs. GET /orgs lists each role's permissions.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TooManyRequests:
+      description: Rate limited. Retry after the number of seconds in Retry-After.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
       content:
         application/json:
           schema:
@@ -833,6 +1091,135 @@ components:
           items:
             $ref: '#/components/schemas/Permission'
       required: [id, name, created_at, role, permissions]
+
+    UpdateOrgRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+        nif:
+          type: string
+          description: Validated when non-empty. Empty clears it.
+
+    DeletedOrganization:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        nif:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        deleted_at:
+          type: string
+          format: date-time
+      required: [id, name, created_at, deleted_at]
+
+    Invite:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+        role:
+          $ref: '#/components/schemas/OrgRole'
+        invited_by:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+      required: [id, email, role, invited_by, created_at, expires_at]
+
+    CreatedInvite:
+      allOf:
+        - $ref: '#/components/schemas/Invite'
+        - type: object
+          properties:
+            token:
+              type: string
+              description: Shown once. Only its hash is stored.
+            path:
+              type: string
+              description: The web app's link for the invite, `/invite#<token>`.
+          required: [token, path]
+
+    CreateInviteRequest:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+        role:
+          $ref: '#/components/schemas/OrgRole'
+      required: [email, role]
+
+    InviteLookupRequest:
+      type: object
+      properties:
+        token:
+          type: string
+      required: [token]
+
+    InvitePreview:
+      type: object
+      properties:
+        org_name:
+          type: string
+        email:
+          type: string
+        role:
+          $ref: '#/components/schemas/OrgRole'
+        expires_at:
+          type: string
+          format: date-time
+        account_exists:
+          type: boolean
+          description: Sign in to accept when true; create an account when false.
+      required: [org_name, email, role, expires_at, account_exists]
+
+    AcceptInviteRequest:
+      type: object
+      description: >
+        Existing account: `token`, `login` and `password`. New account:
+        `token`, `username`, `password` and optionally `name`.
+      properties:
+        token:
+          type: string
+        password:
+          type: string
+          description: For a new account, 8 to 72 bytes.
+        login:
+          type: string
+          description: Email or username of an existing account.
+        username:
+          type: string
+          description: For a new account. Must not contain `@`.
+        name:
+          type: string
+      required: [token, password]
+
+    TokenResponse:
+      type: object
+      properties:
+        access_token:
+          type: string
+        refresh_token:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+      required: [access_token, refresh_token, expires_at]
 
     CreateOrgRequest:
       type: object

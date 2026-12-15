@@ -19,6 +19,7 @@ import (
 	documentHandler "github.com/MrJamesThe3rd/finny/internal/http/document"
 	exportHandler "github.com/MrJamesThe3rd/finny/internal/http/export"
 	importHandler "github.com/MrJamesThe3rd/finny/internal/http/importcsv"
+	inviteHandler "github.com/MrJamesThe3rd/finny/internal/http/invite"
 	matchingHandler "github.com/MrJamesThe3rd/finny/internal/http/matching"
 	orgHandler "github.com/MrJamesThe3rd/finny/internal/http/org"
 	txHandler "github.com/MrJamesThe3rd/finny/internal/http/transaction"
@@ -53,6 +54,7 @@ func newTestRouter(t *testing.T) http.Handler {
 		(*documentHandler.Handler)(nil),
 		(*authHandler.Handler)(nil),
 		(*orgHandler.Handler)(nil),
+		(*inviteHandler.Handler)(nil),
 		unreachableMemberships{t: t},
 		finnyHttp.Config{JWTSecret: testSecret, CORSAllowedOrigin: "http://localhost:5173"},
 	)

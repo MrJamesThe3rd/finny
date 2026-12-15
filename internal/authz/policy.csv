@@ -32,6 +32,7 @@ p, manager, transaction_status:no_invoice, set
 p, manager, documents, delete
 p, manager, backends, manage
 p, manager, org, rename
+p, manager, invites, read
 p, manager, members:manager, manage
 p, manager, members:accountant, manage
 p, manager, members:viewer, manage

@@ -17,6 +17,7 @@ import (
 	documentHandler "github.com/MrJamesThe3rd/finny/internal/http/document"
 	exportHandler "github.com/MrJamesThe3rd/finny/internal/http/export"
 	importHandler "github.com/MrJamesThe3rd/finny/internal/http/importcsv"
+	inviteHandler "github.com/MrJamesThe3rd/finny/internal/http/invite"
 	matchingHandler "github.com/MrJamesThe3rd/finny/internal/http/matching"
 	orgHandler "github.com/MrJamesThe3rd/finny/internal/http/org"
 	txHandler "github.com/MrJamesThe3rd/finny/internal/http/transaction"
@@ -31,11 +32,12 @@ func (m roleMemberships) GetMembership(_ context.Context, userID, orgID uuid.UUI
 }
 
 // isUnscoped names the routes outside RequireOrg on purpose: the CORS
-// preflight, sign-in, platform admin, and listing or creating your own
-// organizations.
+// preflight, sign-in, accepting an invite, platform admin, and listing or
+// creating your own organizations.
 func isUnscoped(method, route string) bool {
 	return method == http.MethodOptions ||
 		strings.HasPrefix(route, "/api/v1/auth/") ||
+		strings.HasPrefix(route, "/api/v1/invites/") ||
 		strings.HasPrefix(route, "/api/v1/admin/") ||
 		route == "/api/v1/orgs/"
 }
@@ -55,6 +57,7 @@ func TestRouter_EveryOrgRouteChecksAPermission(t *testing.T) {
 		(*documentHandler.Handler)(nil),
 		(*authHandler.Handler)(nil),
 		(*orgHandler.Handler)(nil),
+		(*inviteHandler.Handler)(nil),
 		roleMemberships{role: "no-permissions"},
 		finnyHttp.Config{JWTSecret: testSecret, CORSAllowedOrigin: "http://localhost:5173"},
 	)
