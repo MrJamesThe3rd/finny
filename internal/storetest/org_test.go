@@ -10,6 +10,8 @@ import (
 
 	"github.com/MrJamesThe3rd/finny/internal/audit"
 	"github.com/MrJamesThe3rd/finny/internal/auth"
+	"github.com/MrJamesThe3rd/finny/internal/instanceaudit"
+	"github.com/MrJamesThe3rd/finny/internal/instanceaudit/sqlcdb"
 	"github.com/MrJamesThe3rd/finny/internal/org"
 	orgstore "github.com/MrJamesThe3rd/finny/internal/org/store"
 )
@@ -338,4 +340,98 @@ func TestOrgStore_ChangeRole(t *testing.T) {
 		err := store.ChangeRole(tn.Ctx, tn.OrgID, insertUser(t), org.RoleViewer, allowAll)
 		assert.ErrorIs(t, err, org.ErrNotFound)
 	})
+}
+
+func TestOrgStore_Update(t *testing.T) {
+	t.Parallel()
+	requireDB(t)
+
+	store := orgstore.New(testDB)
+	tn := newTenant(t, "Before Rename")
+	name, nif := "After Rename", "123456789"
+
+	got, err := store.Update(tn.Ctx, tn.OrgID, org.UpdateOrgParams{Name: &name, NIF: &nif})
+	require.NoError(t, err)
+	assert.Equal(t, name, got.Name)
+	assert.Equal(t, nif, got.NIF)
+
+	action, actor, oldValue, newValue := lastAudit(t, tn.OrgID, audit.SubjectOrganization, tn.OrgID)
+	assert.Equal(t, string(audit.ActionUpdate), action)
+	assert.Equal(t, tn.UserID, actor)
+	assert.Contains(t, string(oldValue), "Before Rename")
+	assert.Contains(t, string(newValue), "After Rename")
+
+	// Only the NIF, then cleared; the name stays.
+	empty := ""
+	got, err = store.Update(tn.Ctx, tn.OrgID, org.UpdateOrgParams{NIF: &empty})
+	require.NoError(t, err)
+	assert.Equal(t, name, got.Name)
+	assert.Empty(t, got.NIF)
+
+	// Nothing changed, nothing audited.
+	before := auditCount(t, tn.OrgID, audit.SubjectOrganization, tn.OrgID)
+	_, err = store.Update(tn.Ctx, tn.OrgID, org.UpdateOrgParams{Name: &name})
+	require.NoError(t, err)
+	assert.Equal(t, before, auditCount(t, tn.OrgID, audit.SubjectOrganization, tn.OrgID))
+}
+
+func TestOrgStore_DeleteAndRestore(t *testing.T) {
+	t.Parallel()
+	requireDB(t)
+
+	store := orgstore.New(testDB)
+	tn := newTenant(t, "Soft Deleted")
+	ctx := context.Background()
+
+	require.NoError(t, store.Delete(tn.Ctx, tn.OrgID))
+
+	// Gone for its members: not listed, and the membership lookup behind
+	// RequireOrg refuses it the same way as an organization that never was.
+	listed, err := store.ListForUser(ctx, tn.UserID)
+	require.NoError(t, err)
+	assert.Empty(t, listed)
+
+	_, err = store.GetMembership(ctx, tn.UserID, tn.OrgID)
+	require.ErrorIs(t, err, org.ErrNotFound)
+
+	assert.ErrorIs(t, store.Delete(tn.Ctx, tn.OrgID), org.ErrNotFound, "deleting twice")
+
+	deleted, err := store.ListDeleted(ctx)
+	require.NoError(t, err)
+	assert.True(t, containsOrg(deleted, tn.OrgID), "the admin sees it")
+
+	// Nothing was purged: the books are still there.
+	var memberships int
+	require.NoError(t, testDB.QueryRowContext(ctx,
+		`SELECT count(*) FROM memberships WHERE org_id = $1`, tn.OrgID).Scan(&memberships))
+	assert.Equal(t, 1, memberships)
+
+	require.NoError(t, store.Restore(tn.Ctx, tn.OrgID))
+
+	_, err = store.GetMembership(ctx, tn.UserID, tn.OrgID)
+	require.NoError(t, err, "members are back in")
+
+	action, _, _, _ := lastAudit(t, tn.OrgID, audit.SubjectOrganization, tn.OrgID)
+	assert.Equal(t, string(audit.ActionRestore), action)
+
+	instance, err := sqlcdb.New(testDB).ListForSubject(ctx, sqlcdb.ListForSubjectParams{
+		SubjectType: instanceaudit.SubjectOrganization, SubjectID: tn.OrgID,
+	})
+	require.NoError(t, err)
+	require.Len(t, instance, 1)
+	assert.Equal(t, string(instanceaudit.ActionRestoreOrg), instance[0].Action)
+	assert.Equal(t, tn.UserID, instance[0].ActorUserID)
+
+	assert.ErrorIs(t, store.Restore(tn.Ctx, tn.OrgID), org.ErrNotDeleted)
+	assert.ErrorIs(t, store.Restore(tn.Ctx, uuid.New()), org.ErrNotFound)
+}
+
+func containsOrg(orgs []*org.Organization, id uuid.UUID) bool {
+	for _, o := range orgs {
+		if o.ID == id {
+			return true
+		}
+	}
+
+	return false
 }

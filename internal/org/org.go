@@ -32,11 +32,14 @@ func (r Role) Valid() bool {
 
 // Organization is one set of books. NIF is optional — a personal org has none
 // and a non-PT client has a different identifier. Empty means absent.
+// DeletedAt is set on a deleted organization, which only the instance admin
+// sees.
 type Organization struct {
 	ID        uuid.UUID
 	Name      string
 	NIF       string
 	CreatedAt time.Time
+	DeletedAt *time.Time
 }
 
 // Membership grants one user access to one organization. Rows are append-only:

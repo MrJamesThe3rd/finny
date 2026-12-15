@@ -28,6 +28,7 @@ const (
 	ActionDetach       Action = "detach"
 	ActionGrant        Action = "grant"
 	ActionRevoke       Action = "revoke"
+	ActionRestore      Action = "restore"
 )
 
 // Subject types. Constants rather than literals so a typo cannot silently

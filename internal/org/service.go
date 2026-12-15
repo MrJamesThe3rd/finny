@@ -18,6 +18,12 @@ type Repository interface {
 	// CreateWithOwner creates the organization and its owner membership in one
 	// transaction: an organization with no owner is unreachable.
 	CreateWithOwner(ctx context.Context, o *Organization, ownerID uuid.UUID) error
+	// Update renames the organization or changes its NIF, or both.
+	Update(ctx context.Context, orgID uuid.UUID, params UpdateOrgParams) (*Organization, error)
+	// Delete hides the organization from every member. Restore undoes it.
+	Delete(ctx context.Context, orgID uuid.UUID) error
+	Restore(ctx context.Context, orgID uuid.UUID) error
+	ListDeleted(ctx context.Context) ([]*Organization, error)
 	AddMember(ctx context.Context, m *Membership) error
 	// RevokeMember and ChangeRole lock the organization's memberships, ask may
 	// about the member's current role, and keep at least one owner.
@@ -68,6 +74,42 @@ func (s *Service) Create(ctx context.Context, ownerID uuid.UUID, params CreateOr
 	}
 
 	return o, nil
+}
+
+// UpdateOrgParams holds the fields an organization's settings can change.
+// A nil field is left as it is; an empty NIF clears it.
+type UpdateOrgParams struct {
+	Name *string
+	NIF  *string
+}
+
+// Update changes the organization's name or NIF and returns it as saved.
+func (s *Service) Update(ctx context.Context, orgID uuid.UUID, params UpdateOrgParams) (*Organization, error) {
+	if params.NIF != nil {
+		if err := ValidateNIF(*params.NIF); err != nil {
+			return nil, err
+		}
+	}
+
+	return s.repo.Update(ctx, orgID, params)
+}
+
+// Delete soft-deletes the organization. Members lose access on their next
+// request; nothing is purged.
+func (s *Service) Delete(ctx context.Context, orgID uuid.UUID) error {
+	return s.repo.Delete(ctx, orgID)
+}
+
+// Restore undoes Delete. Instance admin only. Returns ErrNotFound for an
+// unknown organization and ErrNotDeleted for one that is not deleted.
+func (s *Service) Restore(ctx context.Context, orgID uuid.UUID) error {
+	return s.repo.Restore(ctx, orgID)
+}
+
+// ListDeleted returns the deleted organizations, most recently deleted first,
+// so the instance admin can find one to restore.
+func (s *Service) ListDeleted(ctx context.Context) ([]*Organization, error) {
+	return s.repo.ListDeleted(ctx)
 }
 
 // AddMember grants userID the given role in orgID. Re-granting a revoked

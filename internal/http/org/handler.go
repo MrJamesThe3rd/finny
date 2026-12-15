@@ -34,6 +34,21 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/", h.create)
 }
 
+// CurrentRoutes registers the settings of the organization in X-Org-ID.
+// Must be mounted inside RequireOrg.
+func (h *Handler) CurrentRoutes(r chi.Router) {
+	r.With(finnyMiddleware.RequirePermission(authz.Perm("org", "rename"))).Patch("/", h.update)
+	r.With(finnyMiddleware.RequirePermission(authz.Perm("org", "delete"))).Delete("/", h.delete)
+}
+
+// AdminRoutes registers the instance admin's organization routes. Must be
+// mounted behind RequireAdmin; they reach every organization, deleted ones
+// included.
+func (h *Handler) AdminRoutes(r chi.Router) {
+	r.Get("/deleted", h.listDeleted)
+	r.Post("/{orgID}/restore", h.restore)
+}
+
 // MemberRoutes registers the member routes. The router puts members:read in
 // front of them; each write checks the roles it touches.
 func (h *Handler) MemberRoutes(r chi.Router) {
@@ -80,6 +95,126 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	}
 
 	httputil.WriteJSON(w, http.StatusOK, resp)
+}
+
+type updateOrgRequest struct {
+	Name *string `json:"name" validate:"omitempty,min=1"`
+	NIF  *string `json:"nif"`
+}
+
+func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
+	var req updateOrgRequest
+	if err := httputil.DecodeJSON(r, &req); err != nil {
+		httputil.BadRequest(w, "Invalid request body.")
+		return
+	}
+
+	if !httputil.Validate(w, req) {
+		return
+	}
+
+	if req.Name != nil && *req.Name == "" {
+		httputil.BadRequest(w, "Name cannot be empty.")
+		return
+	}
+
+	m, err := org.CurrentMembership(r.Context())
+	if err != nil {
+		slog.Error("no organization in context", "path", r.URL.Path)
+		httputil.InternalError(w)
+
+		return
+	}
+
+	o, err := h.svc.Update(r.Context(), m.OrgID, org.UpdateOrgParams{Name: req.Name, NIF: req.NIF})
+	if err != nil {
+		switch {
+		case errors.Is(err, org.ErrInvalidNIF):
+			httputil.BadRequest(w, "Invalid NIF.")
+		case errors.Is(err, org.ErrNotFound):
+			httputil.NotFound(w)
+		default:
+			slog.Error("failed to update organization", "org_id", m.OrgID, "error", err)
+			httputil.InternalError(w)
+		}
+
+		return
+	}
+
+	httputil.WriteJSON(w, http.StatusOK, toResponse(o, m.Role))
+}
+
+func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
+	orgID, ok := currentOrgID(w, r)
+	if !ok {
+		return
+	}
+
+	if err := h.svc.Delete(r.Context(), orgID); err != nil {
+		if errors.Is(err, org.ErrNotFound) {
+			httputil.NotFound(w)
+			return
+		}
+
+		slog.Error("failed to delete organization", "org_id", orgID, "error", err)
+		httputil.InternalError(w)
+
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type deletedOrgResponse struct {
+	ID        uuid.UUID `json:"id"`
+	Name      string    `json:"name"`
+	NIF       string    `json:"nif,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	DeletedAt time.Time `json:"deleted_at"`
+}
+
+func (h *Handler) listDeleted(w http.ResponseWriter, r *http.Request) {
+	orgs, err := h.svc.ListDeleted(r.Context())
+	if err != nil {
+		slog.Error("failed to list deleted organizations", "error", err)
+		httputil.InternalError(w)
+
+		return
+	}
+
+	resp := make([]deletedOrgResponse, 0, len(orgs))
+	for _, o := range orgs {
+		resp = append(resp, deletedOrgResponse{
+			ID: o.ID, Name: o.Name, NIF: o.NIF, CreatedAt: o.CreatedAt, DeletedAt: *o.DeletedAt,
+		})
+	}
+
+	httputil.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
+	orgID, err := uuid.Parse(chi.URLParam(r, "orgID"))
+	if err != nil {
+		httputil.BadRequest(w, "Invalid organization ID.")
+		return
+	}
+
+	if err := h.svc.Restore(r.Context(), orgID); err != nil {
+		switch {
+		case errors.Is(err, org.ErrNotFound):
+			httputil.NotFound(w)
+		case errors.Is(err, org.ErrNotDeleted):
+			httputil.WriteError(w, http.StatusConflict, "ORG_NOT_DELETED",
+				"This organization is not deleted.")
+		default:
+			slog.Error("failed to restore organization", "org_id", orgID, "error", err)
+			httputil.InternalError(w)
+		}
+
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type createOrgRequest struct {

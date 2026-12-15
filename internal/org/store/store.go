@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/MrJamesThe3rd/finny/internal/audit"
 	"github.com/MrJamesThe3rd/finny/internal/auth"
 	"github.com/MrJamesThe3rd/finny/internal/database"
+	"github.com/MrJamesThe3rd/finny/internal/instanceaudit"
 	"github.com/MrJamesThe3rd/finny/internal/org"
 )
 
@@ -29,7 +31,7 @@ func (s *Store) ListForUser(ctx context.Context, userID uuid.UUID) ([]*org.UserO
 		SELECT o.id, o.name, COALESCE(o.nif, ''), o.created_at, m.role
 		FROM organizations o
 		JOIN memberships m ON m.org_id = o.id
-		WHERE m.user_id = $1 AND m.revoked_at IS NULL
+		WHERE m.user_id = $1 AND m.revoked_at IS NULL AND o.deleted_at IS NULL
 		ORDER BY o.created_at ASC
 	`
 
@@ -94,9 +96,11 @@ func (s *Store) ListMembers(ctx context.Context, orgID uuid.UUID) ([]*org.Member
 
 func (s *Store) GetMembership(ctx context.Context, userID, orgID uuid.UUID) (*org.Membership, error) {
 	const query = `
-		SELECT id, user_id, org_id, role, created_at, revoked_at
-		FROM memberships
-		WHERE user_id = $1 AND org_id = $2 AND revoked_at IS NULL
+		SELECT m.id, m.user_id, m.org_id, m.role, m.created_at, m.revoked_at
+		FROM memberships m
+		JOIN organizations o ON o.id = m.org_id
+		WHERE m.user_id = $1 AND m.org_id = $2 AND m.revoked_at IS NULL
+		  AND o.deleted_at IS NULL
 	`
 
 	var (
@@ -107,7 +111,8 @@ func (s *Store) GetMembership(ctx context.Context, userID, orgID uuid.UUID) (*or
 	err := s.db.QueryRowContext(ctx, query, userID, orgID).
 		Scan(&m.ID, &m.UserID, &m.OrgID, &roleStr, &m.CreatedAt, &m.RevokedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		// Absent and not-yours are the same answer, deliberately — see errors.go.
+		// Absent, deleted and not-yours are the same answer, deliberately —
+		// see errors.go.
 		return nil, org.ErrNotFound
 	}
 
@@ -158,6 +163,173 @@ func (s *Store) CreateWithOwner(ctx context.Context, o *org.Organization, ownerI
 			NewValue:    map[string]any{"role": org.RoleOwner},
 		})
 	})
+}
+
+func (s *Store) Update(ctx context.Context, orgID uuid.UUID, params org.UpdateOrgParams) (*org.Organization, error) {
+	actorID := auth.UserID(ctx)
+
+	var o org.Organization
+
+	err := database.InTx(ctx, s.db, func(tx *sql.Tx) error {
+		var before org.Organization
+
+		const lock = `
+			SELECT id, name, COALESCE(nif, ''), created_at FROM organizations
+			WHERE id = $1 AND deleted_at IS NULL
+			FOR UPDATE
+		`
+
+		err := tx.QueryRowContext(ctx, lock, orgID).Scan(&before.ID, &before.Name, &before.NIF, &before.CreatedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return org.ErrNotFound
+		}
+
+		if err != nil {
+			return fmt.Errorf("locking organization: %w", err)
+		}
+
+		o = before
+		if params.Name != nil {
+			o.Name = *params.Name
+		}
+
+		if params.NIF != nil {
+			o.NIF = *params.NIF
+		}
+
+		if o.Name == before.Name && o.NIF == before.NIF {
+			return nil
+		}
+
+		const update = `UPDATE organizations SET name = $2, nif = NULLIF($3, '') WHERE id = $1`
+
+		if _, err := tx.ExecContext(ctx, update, orgID, o.Name, o.NIF); err != nil {
+			return fmt.Errorf("updating organization: %w", err)
+		}
+
+		return audit.Record(ctx, tx, audit.Entry{
+			OrgID:       orgID,
+			ActorUserID: actorID,
+			SubjectType: audit.SubjectOrganization,
+			SubjectID:   orgID,
+			Action:      audit.ActionUpdate,
+			OldValue:    map[string]any{"name": before.Name, "nif": before.NIF},
+			NewValue:    map[string]any{"name": o.Name, "nif": o.NIF},
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &o, nil
+}
+
+func (s *Store) Delete(ctx context.Context, orgID uuid.UUID) error {
+	actorID := auth.UserID(ctx)
+
+	return database.InTx(ctx, s.db, func(tx *sql.Tx) error {
+		const query = `
+			UPDATE organizations SET deleted_at = NOW()
+			WHERE id = $1 AND deleted_at IS NULL
+		`
+
+		res, err := tx.ExecContext(ctx, query, orgID)
+		if err != nil {
+			return fmt.Errorf("deleting organization: %w", err)
+		}
+
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return org.ErrNotFound
+		}
+
+		return audit.Record(ctx, tx, audit.Entry{
+			OrgID:       orgID,
+			ActorUserID: actorID,
+			SubjectType: audit.SubjectOrganization,
+			SubjectID:   orgID,
+			Action:      audit.ActionDelete,
+		})
+	})
+}
+
+func (s *Store) Restore(ctx context.Context, orgID uuid.UUID) error {
+	actorID := auth.UserID(ctx)
+
+	return database.InTx(ctx, s.db, func(tx *sql.Tx) error {
+		var (
+			name      string
+			deletedAt *time.Time
+		)
+
+		const lock = `SELECT name, deleted_at FROM organizations WHERE id = $1 FOR UPDATE`
+
+		err := tx.QueryRowContext(ctx, lock, orgID).Scan(&name, &deletedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return org.ErrNotFound
+		}
+
+		if err != nil {
+			return fmt.Errorf("locking organization: %w", err)
+		}
+
+		if deletedAt == nil {
+			return org.ErrNotDeleted
+		}
+
+		if _, err := tx.ExecContext(ctx, `UPDATE organizations SET deleted_at = NULL WHERE id = $1`, orgID); err != nil {
+			return fmt.Errorf("restoring organization: %w", err)
+		}
+
+		if err := instanceaudit.Record(ctx, tx, instanceaudit.Entry{
+			ActorUserID: actorID,
+			Action:      instanceaudit.ActionRestoreOrg,
+			SubjectType: instanceaudit.SubjectOrganization,
+			SubjectID:   orgID,
+			Detail:      map[string]any{"name": name, "deleted_at": deletedAt},
+		}); err != nil {
+			return err
+		}
+
+		// The organization's own history shows it came back too, so its
+		// members can see who restored it.
+		return audit.Record(ctx, tx, audit.Entry{
+			OrgID:       orgID,
+			ActorUserID: actorID,
+			SubjectType: audit.SubjectOrganization,
+			SubjectID:   orgID,
+			Action:      audit.ActionRestore,
+			OldValue:    map[string]any{"deleted_at": deletedAt},
+		})
+	})
+}
+
+func (s *Store) ListDeleted(ctx context.Context) ([]*org.Organization, error) {
+	const query = `
+		SELECT id, name, COALESCE(nif, ''), created_at, deleted_at
+		FROM organizations
+		WHERE deleted_at IS NOT NULL
+		ORDER BY deleted_at DESC
+	`
+
+	rows, err := s.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("listing deleted organizations: %w", err)
+	}
+	defer func() { _ = rows.Close() }() // rows.Err below reports read failures
+
+	orgs := []*org.Organization{}
+
+	for rows.Next() {
+		var o org.Organization
+
+		if err := rows.Scan(&o.ID, &o.Name, &o.NIF, &o.CreatedAt, &o.DeletedAt); err != nil {
+			return nil, fmt.Errorf("scanning organization: %w", err)
+		}
+
+		orgs = append(orgs, &o)
+	}
+
+	return orgs, rows.Err()
 }
 
 func (s *Store) AddMember(ctx context.Context, m *org.Membership) error {
