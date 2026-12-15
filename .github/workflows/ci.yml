@@ -50,6 +50,19 @@ jobs:
           check-latest: true
           go-package: ./...
 
+  # The sqlc stores are generated from the migrations and the queries; this
+  # fails when either changed and `make sqlc` was not run.
+  sqlc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - run: go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 diff
+
   docker:
     runs-on: ubuntu-latest
     steps:

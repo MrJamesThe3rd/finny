@@ -13,6 +13,7 @@ import (
 	documentHandler "github.com/MrJamesThe3rd/finny/internal/http/document"
 	"github.com/MrJamesThe3rd/finny/internal/http/export"
 	"github.com/MrJamesThe3rd/finny/internal/http/importcsv"
+	inviteHandler "github.com/MrJamesThe3rd/finny/internal/http/invite"
 	"github.com/MrJamesThe3rd/finny/internal/http/matching"
 	finnyMiddleware "github.com/MrJamesThe3rd/finny/internal/http/middleware"
 	orgHandler "github.com/MrJamesThe3rd/finny/internal/http/org"
@@ -74,6 +75,7 @@ func New(
 	documentV1 *documentHandler.Handler,
 	authV1 *authHandler.Handler,
 	orgV1 *orgHandler.Handler,
+	inviteV1 *inviteHandler.Handler,
 	memberships finnyMiddleware.MembershipGetter,
 	cfg Config,
 ) http.Handler {
@@ -98,10 +100,21 @@ func New(
 	// Handle OPTIONS preflight for all routes (CORS middleware responds before routing)
 	router.Options("/*", func(w http.ResponseWriter, r *http.Request) {})
 
+	// One limiter for every route that checks a password, so attempts on
+	// one account add up across them.
+	checkPassword := finnyMiddleware.LimitByLogin(limits.PerLogin, limits.PerLoginWindow)
+
 	// Public auth routes — no JWT required
 	router.Route("/api/v1/auth", func(r chi.Router) {
 		r.Use(finnyMiddleware.LimitByIP(limits.PerIP, limits.PerIPWindow))
-		authV1.PublicRoutes(r, finnyMiddleware.LimitByLogin(limits.PerLogin, limits.PerLoginWindow))
+		authV1.PublicRoutes(r, checkPassword)
+	})
+
+	// The invited person's side: no JWT, so rate-limited like sign-in.
+	router.Route("/api/v1/invites", func(r chi.Router) {
+		r.Use(middleware.AllowContentType("application/json"))
+		r.Use(finnyMiddleware.LimitByIP(limits.PerIP, limits.PerIPWindow))
+		inviteV1.PublicRoutes(r, checkPassword)
 	})
 
 	// All other routes require a valid JWT
@@ -117,12 +130,29 @@ func New(
 				authV1.AdminRoutes(r)
 			})
 
+			r.Route("/admin/orgs", func(r chi.Router) {
+				r.Use(finnyMiddleware.RequireAdmin)
+				orgV1.AdminRoutes(r)
+			})
+
 			r.Route("/orgs", func(r chi.Router) {
 				r.Use(middleware.AllowContentType("application/json"))
 
 				// Outside RequireOrg: a user with no organization yet must be
 				// able to list and create one.
 				orgV1.Routes(r)
+
+				// The organization in X-Org-ID: its name, NIF, and deletion.
+				r.Route("/current", func(r chi.Router) {
+					r.Use(finnyMiddleware.RequireOrg(memberships))
+					orgV1.CurrentRoutes(r)
+				})
+
+				r.Route("/invites", func(r chi.Router) {
+					r.Use(finnyMiddleware.RequireOrg(memberships))
+					r.Use(finnyMiddleware.RequirePermission(authz.Perm("members", "read")))
+					inviteV1.OrgRoutes(r)
+				})
 
 				r.Route("/members", func(r chi.Router) {
 					r.Use(finnyMiddleware.RequireOrg(memberships))

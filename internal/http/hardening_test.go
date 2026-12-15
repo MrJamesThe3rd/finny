@@ -21,6 +21,7 @@ import (
 	documentHandler "github.com/MrJamesThe3rd/finny/internal/http/document"
 	exportHandler "github.com/MrJamesThe3rd/finny/internal/http/export"
 	importHandler "github.com/MrJamesThe3rd/finny/internal/http/importcsv"
+	inviteHandler "github.com/MrJamesThe3rd/finny/internal/http/invite"
 	matchingHandler "github.com/MrJamesThe3rd/finny/internal/http/matching"
 	orgHandler "github.com/MrJamesThe3rd/finny/internal/http/org"
 	txHandler "github.com/MrJamesThe3rd/finny/internal/http/transaction"
@@ -54,6 +55,7 @@ func routerWith(t *testing.T, cfg finnyHttp.Config) http.Handler {
 		(*documentHandler.Handler)(nil),
 		authHandler.NewHandler(svc),
 		(*orgHandler.Handler)(nil),
+		(*inviteHandler.Handler)(nil),
 		ownerMemberships{},
 		cfg,
 	)

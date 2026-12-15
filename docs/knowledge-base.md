@@ -118,6 +118,9 @@ internal/http/<domain>/handler.go   chi handlers calling the service
 |---|---|
 | `org` | `Organization`, `Membership`, `Role`, NIF mod-11; the **one** org ctx accessor |
 | `audit` | `Entry` + `Record(ctx, tx, entry)`; append-only, takes a `*sql.Tx` on purpose |
+| `instanceaudit` | The instance admin's actions (create/delete user, restore org), same shape as `audit`; sqlc |
+| `authz` | Casbin policy (`policy.csv`), `Can(role, perm)`, `Permissions(role)` |
+| `invite` + `invite/store` | Invites by email: create, list, cancel, look up, accept; the store is sqlc |
 | `auth` | Claims, User, RefreshToken; `UserID(ctx)` / `WithUserID(ctx, id)` |
 | `transaction` | Core domain, import batching, duplicate detection |
 | `document` | `Backend` interface, `Registry`, multi-backend Service |
@@ -132,9 +135,13 @@ internal/http/<domain>/handler.go   chi handlers calling the service
 
 ```
 /api/v1/auth                     public
+/api/v1/invites                  public, rate-limited: look up and accept an invite
 /api/v1/admin/users              admin only          — outside the org gate
+/api/v1/admin/orgs               admin only: list deleted, restore
 /api/v1/orgs                     list / create       — outside the org gate
+/api/v1/orgs/current             rename (org:rename), delete (org:delete), by X-Org-ID
 /api/v1/orgs/members             members:read, then members:<role>, by X-Org-ID
+/api/v1/orgs/invites             members:read, then invites:read or members:<role>
 /api/v1/transactions             + /{id}/document    ┐
 /api/v1/import                                       │ all org-scoped:
 /api/v1/matching                                     │ RequireOrg applies
@@ -188,6 +195,22 @@ The tenant boundary is the organization. Read this before touching any store.
   deleted, `user_id` is `ON DELETE RESTRICT`. Consequences: `RevokeMember`
   refuses an organization's last active owner, and `DeleteUser` returns 409 for
   any user who holds a membership, active or revoked.
+- **Deleted organizations** (`deleted_at`) vanish from `GET /orgs` and from
+  the membership lookup, so `RequireOrg` answers `ORG_FORBIDDEN` exactly as
+  for an organization that never existed. Nothing is purged (CIVA art. 52);
+  only the instance admin restores one.
+- **Accounts**: email and username are unique ignoring case (indexes on
+  `lower(...)`), and a username cannot contain `@`, so a login string names
+  one field or the other. Passwords are 8 characters to 72 bytes (bcrypt's
+  limit). Every route that checks a password shares one per-login limiter.
+- **Invites**: the token is `crypto/rand.Text()`, stored as its SHA-256 hash,
+  and travels in the URL fragment. One pending invite per org and email
+  (partial unique index); inviting again cancels the old one. Accepting locks
+  the invite row, and every failure is `INVITE_INVALID`, except the new
+  account's own rules, which the person can fix.
+- **sqlc trial**: `invite/store` and `instanceaudit` are generated from SQL
+  (`sqlc.yaml`, schema = the goose migrations). `make sqlc` regenerates; CI
+  runs `sqlc diff`. Whether other stores move is decided after this trial.
 - **Caching**: scoped responses carry `Vary: X-Org-ID` and
   `Cache-Control: no-store`. A body that depends on a request header must not be
   cached against the URL alone. `X-Org-ID` is in the CORS `AllowedHeaders` —

@@ -41,6 +41,7 @@ func TestCan_Matrix(t *testing.T) {
 		{authz.Perm("documents", "delete"), true, true, false, false},
 		{authz.Perm("backends", "manage"), true, true, false, false},
 		{authz.Perm("org", "rename"), true, true, false, false},
+		{authz.Perm("invites", "read"), true, true, false, false},
 		{authz.MemberPerm(org.RoleManager), true, true, false, false},
 		{authz.MemberPerm(org.RoleAccountant), true, true, false, false},
 		{authz.MemberPerm(org.RoleViewer), true, true, false, false},

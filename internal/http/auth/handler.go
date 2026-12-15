@@ -186,8 +186,7 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 		IsAdmin:  req.IsAdmin,
 	})
 	if err != nil {
-		if errors.Is(err, auth.ErrPasswordTooShort) {
-			httputil.BadRequest(w, "Password must be at least 8 characters.")
+		if WriteAccountError(w, err) {
 			return
 		}
 		slog.Error("create user failed", "error", err)
@@ -196,6 +195,29 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	httputil.WriteJSON(w, http.StatusCreated, toUserResponse(user))
+}
+
+// WriteAccountError answers for the account rules a new user can break, and
+// reports whether it did. Invite sign-up shares it.
+func WriteAccountError(w http.ResponseWriter, err error) bool {
+	switch {
+	case errors.Is(err, auth.ErrPasswordTooShort):
+		httputil.WriteError(w, http.StatusBadRequest, "PASSWORD_TOO_SHORT",
+			"Password must be at least 8 characters.")
+	case errors.Is(err, auth.ErrPasswordTooLong):
+		httputil.WriteError(w, http.StatusBadRequest, "PASSWORD_TOO_LONG",
+			"Password must be at most 72 bytes.")
+	case errors.Is(err, auth.ErrInvalidUsername):
+		httputil.WriteError(w, http.StatusBadRequest, "USERNAME_INVALID",
+			"Username must not contain @.")
+	case errors.Is(err, auth.ErrUserExists):
+		httputil.WriteError(w, http.StatusConflict, "USER_EXISTS",
+			"That email or username is already in use.")
+	default:
+		return false
+	}
+
+	return true
 }
 
 func (h *Handler) listUsers(w http.ResponseWriter, r *http.Request) {

@@ -30,6 +30,10 @@ var (
 	// acting on a member with the target's role.
 	ErrRoleForbidden = errors.New("your role may not act on this member")
 
+	// ErrNotDeleted is returned when restoring an organization that exists
+	// and was never deleted.
+	ErrNotDeleted = errors.New("organization is not deleted")
+
 	// ErrMemberExists is returned when adding a user who is already an active
 	// member. Changing an active member's role is a separate operation, so it
 	// can be checked against the last-owner rule.

@@ -10,6 +10,7 @@ import (
 
 	"github.com/MrJamesThe3rd/finny/internal/auth"
 	"github.com/MrJamesThe3rd/finny/internal/database"
+	"github.com/MrJamesThe3rd/finny/internal/instanceaudit"
 )
 
 var _ auth.Repository = (*Store)(nil)
@@ -23,15 +24,32 @@ func New(db *sql.DB) *Store {
 	return &Store{db: db}
 }
 
+// CreateUser inserts the user and records the instance admin in ctx as the
+// one who created it.
 func (s *Store) CreateUser(ctx context.Context, user *auth.User) error {
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO users (id, email, username, name, password_hash, is_admin, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-	`, user.ID, user.Email, user.Username, user.Name, user.PasswordHash, user.IsAdmin, user.CreatedAt, user.UpdatedAt)
-	if err != nil {
-		return fmt.Errorf("creating user: %w", err)
-	}
-	return nil
+	return database.InTx(ctx, s.db, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO users (id, email, username, name, password_hash, is_admin, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		`, user.ID, user.Email, user.Username, user.Name, user.PasswordHash, user.IsAdmin, user.CreatedAt, user.UpdatedAt)
+		if database.IsUniqueViolation(err) {
+			return auth.ErrUserExists
+		}
+
+		if err != nil {
+			return fmt.Errorf("creating user: %w", err)
+		}
+
+		return instanceaudit.Record(ctx, tx, instanceaudit.Entry{
+			ActorUserID: auth.UserID(ctx),
+			Action:      instanceaudit.ActionCreateUser,
+			SubjectType: instanceaudit.SubjectUser,
+			SubjectID:   user.ID,
+			Detail: map[string]any{
+				"email": user.Email, "username": user.Username, "is_admin": user.IsAdmin,
+			},
+		})
+	})
 }
 
 func (s *Store) GetUserByID(ctx context.Context, id uuid.UUID) (*auth.User, error) {
@@ -56,8 +74,7 @@ func (s *Store) GetUserByLogin(ctx context.Context, login string) (*auth.User, e
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, email, COALESCE(username, ''), COALESCE(name, ''), COALESCE(password_hash, ''),
 		       is_admin, created_at, updated_at, last_login_at
-		FROM users WHERE email = $1 OR username = $1
-		LIMIT 1
+		FROM users WHERE lower(email) = lower($1) OR lower(username) = lower($1)
 	`, login).Scan(&u.ID, &u.Email, &u.Username, &u.Name, &u.PasswordHash,
 		&u.IsAdmin, &u.CreatedAt, &u.UpdatedAt, &u.LastLoginAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -103,9 +120,9 @@ func (s *Store) DeleteUser(ctx context.Context, id uuid.UUID) error {
 		// it for the FK check, so this serializes against a concurrent
 		// AddMember that would otherwise slip between the check below and the
 		// DELETE and surface as an opaque 500 from ON DELETE RESTRICT.
-		var exists bool
+		var email string
 
-		err := tx.QueryRowContext(ctx, `SELECT TRUE FROM users WHERE id = $1 FOR UPDATE`, id).Scan(&exists)
+		err := tx.QueryRowContext(ctx, `SELECT email FROM users WHERE id = $1 FOR UPDATE`, id).Scan(&email)
 		if errors.Is(err, sql.ErrNoRows) {
 			return auth.ErrUserNotFound
 		}
@@ -132,7 +149,13 @@ func (s *Store) DeleteUser(ctx context.Context, id uuid.UUID) error {
 			return fmt.Errorf("deleting user: %w", err)
 		}
 
-		return nil
+		return instanceaudit.Record(ctx, tx, instanceaudit.Entry{
+			ActorUserID: auth.UserID(ctx),
+			Action:      instanceaudit.ActionDeleteUser,
+			SubjectType: instanceaudit.SubjectUser,
+			SubjectID:   id,
+			Detail:      map[string]any{"email": email},
+		})
 	})
 }
 

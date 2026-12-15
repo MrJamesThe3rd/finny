@@ -31,18 +31,25 @@ func ClientIP(trustedProxies []string) func(http.Handler) http.Handler {
 // needs ClientIP upstream; without it every client would share one bucket.
 func LimitByIP(limit int, window time.Duration) func(http.Handler) http.Handler {
 	return httprate.LimitBy(limit, window, func(r *http.Request) (string, error) {
-		ip := chimw.GetClientIP(r.Context())
-		if ip == "" {
-			ip = "unknown"
-		}
-
-		return "ip:" + httprate.CanonicalizeIP(ip), nil
+		return "ip:" + clientKey(r), nil
 	}, httprate.WithLimitHandler(tooManyRequests))
+}
+
+// clientKey is the client address ClientIP resolved, canonicalized so the
+// forms of one IPv6 address share a bucket.
+func clientKey(r *http.Request) string {
+	ip := chimw.GetClientIP(r.Context())
+	if ip == "" {
+		return "unknown"
+	}
+
+	return httprate.CanonicalizeIP(ip)
 }
 
 // LimitByLogin allows limit login attempts per window against one login name,
 // from any address, so guessing one account's password from many addresses is
-// throttled too. Names are compared case-insensitively, as login compares them.
+// throttled too. Every route that checks a password shares one LimitByLogin,
+// so they share its counts. Names are compared case-insensitively, as login compares them.
 // The body is read here and put back for the handler; the body size limit
 // upstream bounds the read.
 func LimitByLogin(limit int, window time.Duration) func(http.Handler) http.Handler {
@@ -60,7 +67,15 @@ func LimitByLogin(limit int, window time.Duration) func(http.Handler) http.Handl
 		// A body that does not parse shares one bucket; the handler rejects it.
 		_ = json.Unmarshal(body, &req)
 
-		return "login:" + strings.ToLower(strings.TrimSpace(req.Login)), nil
+		login := strings.ToLower(strings.TrimSpace(req.Login))
+		if login == "" {
+			// No login name: an invite sign-up, or a body the handler will
+			// refuse. Count it against the address instead of one bucket
+			// shared by everyone.
+			return "no-login:" + clientKey(r), nil
+		}
+
+		return "login:" + login, nil
 	},
 		httprate.WithLimitHandler(tooManyRequests),
 		httprate.WithErrorHandler(func(w http.ResponseWriter, _ *http.Request, _ error) {
