@@ -21,11 +21,13 @@ import (
 	docHandler "github.com/MrJamesThe3rd/finny/internal/http/document"
 	exportHandler "github.com/MrJamesThe3rd/finny/internal/http/export"
 	importHandler "github.com/MrJamesThe3rd/finny/internal/http/importcsv"
+	auditHandler "github.com/MrJamesThe3rd/finny/internal/http/instanceaudit"
 	inviteHandler "github.com/MrJamesThe3rd/finny/internal/http/invite"
 	matchingHandler "github.com/MrJamesThe3rd/finny/internal/http/matching"
 	orgHandler "github.com/MrJamesThe3rd/finny/internal/http/org"
 	txHandler "github.com/MrJamesThe3rd/finny/internal/http/transaction"
 	"github.com/MrJamesThe3rd/finny/internal/importer"
+	"github.com/MrJamesThe3rd/finny/internal/instanceaudit"
 	"github.com/MrJamesThe3rd/finny/internal/invite"
 	inviteStore "github.com/MrJamesThe3rd/finny/internal/invite/store"
 	"github.com/MrJamesThe3rd/finny/internal/matching"
@@ -76,6 +78,7 @@ func main() {
 		authH        = authHandler.NewHandler(authService)
 		orgH         = orgHandler.NewHandler(orgService)
 		inviteH      = inviteHandler.NewHandler(inviteService, authService)
+		auditH       = auditHandler.NewHandler(instanceaudit.NewLog(db))
 		transactionH = txHandler.NewHandler(transactionService)
 		importH      = importHandler.NewHandler(importService, transactionService, matchingService)
 		matchingH    = matchingHandler.NewHandler(matchingService)
@@ -92,6 +95,7 @@ func main() {
 		authH,
 		orgH,
 		inviteH,
+		auditH,
 		orgService,
 		finnyHttp.Config{
 			JWTSecret:         cfg.Auth.JWTSecret,

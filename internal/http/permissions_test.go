@@ -6,17 +6,20 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/MrJamesThe3rd/finny/internal/auth"
 	finnyHttp "github.com/MrJamesThe3rd/finny/internal/http"
 	authHandler "github.com/MrJamesThe3rd/finny/internal/http/auth"
 	documentHandler "github.com/MrJamesThe3rd/finny/internal/http/document"
 	exportHandler "github.com/MrJamesThe3rd/finny/internal/http/export"
 	importHandler "github.com/MrJamesThe3rd/finny/internal/http/importcsv"
+	auditHandler "github.com/MrJamesThe3rd/finny/internal/http/instanceaudit"
 	inviteHandler "github.com/MrJamesThe3rd/finny/internal/http/invite"
 	matchingHandler "github.com/MrJamesThe3rd/finny/internal/http/matching"
 	orgHandler "github.com/MrJamesThe3rd/finny/internal/http/org"
@@ -58,6 +61,7 @@ func TestRouter_EveryOrgRouteChecksAPermission(t *testing.T) {
 		(*authHandler.Handler)(nil),
 		(*orgHandler.Handler)(nil),
 		(*inviteHandler.Handler)(nil),
+		(*auditHandler.Handler)(nil),
 		roleMemberships{role: "no-permissions"},
 		finnyHttp.Config{JWTSecret: testSecret, CORSAllowedOrigin: "http://localhost:5173"},
 	)
@@ -89,4 +93,56 @@ func TestRouter_EveryOrgRouteChecksAPermission(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Greater(t, checked, 20, "the walk found too few routes to be the real tree")
+}
+
+// Every platform admin route must refuse a signed-in user who is not the
+// instance admin. Handlers are nil, so one that is reached panics and the
+// Recoverer's 500 fails the assertion.
+func TestRouter_EveryAdminRouteRequiresAdmin(t *testing.T) {
+	t.Parallel()
+
+	handler := finnyHttp.New(
+		(*txHandler.Handler)(nil),
+		(*importHandler.Handler)(nil),
+		(*matchingHandler.Handler)(nil),
+		(*exportHandler.Handler)(nil),
+		(*documentHandler.Handler)(nil),
+		(*authHandler.Handler)(nil),
+		(*orgHandler.Handler)(nil),
+		(*inviteHandler.Handler)(nil),
+		(*auditHandler.Handler)(nil),
+		roleMemberships{role: org.RoleOwner},
+		finnyHttp.Config{JWTSecret: testSecret, CORSAllowedOrigin: "http://localhost:5173"},
+	)
+	router, ok := handler.(chi.Routes)
+	require.True(t, ok)
+
+	token, err := auth.SignAccessToken(&auth.User{ID: uuid.New()}, testSecret, 15*time.Minute)
+	require.NoError(t, err)
+
+	var checked []string
+
+	err = chi.Walk(router, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		if method == http.MethodOptions || !strings.HasPrefix(route, "/api/v1/admin/") {
+			return nil
+		}
+
+		path := strings.NewReplacer("{userID}", uuid.NewString(), "{orgID}", uuid.NewString()).Replace(route)
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		assert.Equal(t, http.StatusForbidden, rec.Code, "%s %s", method, route)
+		assert.Equal(t, "FORBIDDEN", errCode(t, rec.Body.Bytes()), "%s %s", method, route)
+
+		checked = append(checked, method+" "+route)
+
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Contains(t, checked, "GET /api/v1/admin/audit/")
+	assert.Len(t, checked, 6, "admin routes: %v", checked)
 }

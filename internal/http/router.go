@@ -13,6 +13,7 @@ import (
 	documentHandler "github.com/MrJamesThe3rd/finny/internal/http/document"
 	"github.com/MrJamesThe3rd/finny/internal/http/export"
 	"github.com/MrJamesThe3rd/finny/internal/http/importcsv"
+	auditHandler "github.com/MrJamesThe3rd/finny/internal/http/instanceaudit"
 	inviteHandler "github.com/MrJamesThe3rd/finny/internal/http/invite"
 	"github.com/MrJamesThe3rd/finny/internal/http/matching"
 	finnyMiddleware "github.com/MrJamesThe3rd/finny/internal/http/middleware"
@@ -76,6 +77,7 @@ func New(
 	authV1 *authHandler.Handler,
 	orgV1 *orgHandler.Handler,
 	inviteV1 *inviteHandler.Handler,
+	auditV1 *auditHandler.Handler,
 	memberships finnyMiddleware.MembershipGetter,
 	cfg Config,
 ) http.Handler {
@@ -128,6 +130,11 @@ func New(
 			r.Route("/admin/users", func(r chi.Router) {
 				r.Use(finnyMiddleware.RequireAdmin)
 				authV1.AdminRoutes(r)
+			})
+
+			r.Route("/admin/audit", func(r chi.Router) {
+				r.Use(finnyMiddleware.RequireAdmin)
+				auditV1.Routes(r)
 			})
 
 			r.Route("/admin/orgs", func(r chi.Router) {
