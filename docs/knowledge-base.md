@@ -67,10 +67,13 @@ no invoice (taxes, social security, transfers, salary).
 
 ### Frontend (`finny-web/`) — React + TypeScript
 
-Vite, TanStack Query, Zustand (auth + theme), react-router v6, `openapi-fetch`
-with types generated from the OpenAPI spec, and `react-aria-components` for
-every dialog, menu and select. Vitest + MSW v2: 24 test files, 141 tests
-passing, with `axe-core` checks on each screen and dialog. Node is pinned in
+TypeScript 7, Vite, TanStack Query, Zustand (auth + theme), React Router 7,
+and `react-aria-components` for every dialog, menu and select. The API client
+is generated from the OpenAPI spec by Orval (`npm run gen:api` writes
+`src/api/generated.ts`); every operation goes through `apiFetch` in
+`src/api/client.ts`, which adds the session and organization header except on
+operations the spec marks `security: []`. Linting is oxlint with type-aware
+rules. Vitest + MSW: 24 test files, 142 tests passing, with `axe-core` checks on each screen and dialog. Node is pinned in
 `.nvmrc` (26); test workers run with `--no-experimental-webstorage` so Node's
 own `localStorage` does not shadow jsdom's. CI runs typecheck, lint, format
 check, tests and build.
