@@ -236,9 +236,17 @@ The tenant boundary is the organization. Read this before touching any store.
   (partial unique index); inviting again cancels the old one. Accepting locks
   the invite row, and every failure is `INVITE_INVALID`, except the new
   account's own rules, which the person can fix.
-- **sqlc trial**: `invite/store` and `instanceaudit` are generated from SQL
+- **sqlc**: every store is generated from SQL. Each package keeps its
+  statements in `queries.sql` and the generated code in `sqlcdb/`
   (`sqlc.yaml`, schema = the goose migrations). `make sqlc` regenerates; CI
-  runs `sqlc diff`. Whether other stores move is decided after this trial.
+  runs `sqlc diff`. The one exception is `transaction/store/dynamic.go`: the
+  list and its summary build WHERE and ORDER BY per request, and the bulk
+  statements take an id array, which sqlc's `database/sql` output would wrap
+  in `lib/pq`. `transactions.amount` is INTEGER, so the queries read it as
+  bigint and write it from a bigint parameter: out-of-range amounts are
+  refused by Postgres rather than wrapped by a Go int32 conversion. Optional
+  values cross between sqlc's `sql.Null*` types and the domain's pointers
+  through `database.TimePtr`, `NullUUID` and friends.
 - **Caching**: scoped responses carry `Vary: X-Org-ID` and
   `Cache-Control: no-store`. A body that depends on a request header must not be
   cached against the URL alone. `X-Org-ID` is in the CORS `AllowedHeaders` —

@@ -1,6 +1,6 @@
 module github.com/MrJamesThe3rd/finny
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/casbin/casbin/v3 v3.12.0
